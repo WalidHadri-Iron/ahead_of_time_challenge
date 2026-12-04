@@ -1,0 +1,45 @@
+"""Project-local configuration and reusable SDK clients; no connections on import."""
+
+import os
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def load_config() -> None:
+    load_dotenv(ROOT / ".env")
+
+
+def mistral_client():
+    from mistralai.client import Mistral
+
+    return Mistral(api_key=os.environ["MISTRAL_API_KEY"], timeout_ms=15_000)
+
+
+def clickhouse_client():
+    import clickhouse_connect
+
+    return clickhouse_connect.get_client(
+        host=os.environ["CLICKHOUSE_HOST"],
+        port=int(os.getenv("CLICKHOUSE_PORT", "8443")),
+        username=os.getenv("CLICKHOUSE_USER", "default"),
+        password=os.getenv("CLICKHOUSE_PASSWORD", ""),
+        database=os.getenv("CLICKHOUSE_DATABASE", "default"),
+        secure=os.getenv("CLICKHOUSE_SECURE", "true").lower() == "true",
+        connect_timeout=10,
+        send_receive_timeout=15,
+    )
+
+
+def langfuse_client():
+    from langfuse import Langfuse
+
+    return Langfuse(
+        public_key=os.environ["LANGFUSE_PUBLIC_KEY"],
+        secret_key=os.environ["LANGFUSE_SECRET_KEY"],
+        base_url=os.getenv("LANGFUSE_BASE_URL", "https://cloud.langfuse.com"),
+        environment=os.getenv("LANGFUSE_TRACING_ENVIRONMENT", "hackathon"),
+        timeout=15,
+    )

@@ -1,0 +1,263 @@
+{
+  "run_date": "2026-12-01",
+  "dataset": {
+    "name": "UCI Bike Sharing daily Capital Bikeshare counts, 2011\u20132012",
+    "source": "https://archive.ics.uci.edu/dataset/275/bike+sharing+dataset",
+    "archive_url": "https://archive.ics.uci.edu/static/public/275/bike+sharing+dataset.zip",
+    "license": "CC BY 4.0; Hadi Fanaee-T, UCI Bike Sharing dataset",
+    "archive_sha256": "b70182d0d0508e9abbb79306ce5c0cec34869000f8220175ac83d11dbe845401",
+    "rows": 731,
+    "target": "cnt (observed rentals, not uncensored demand)",
+    "features_used": [
+      "past cnt only"
+    ]
+  },
+  "model": {
+    "id": "mistralai/Timestral-5M",
+    "cached_revision": "bdd20cfc15a3fea0e4cb5ccef37f8d3ca7aa335f",
+    "device": "cpu"
+  },
+  "protocol": {
+    "folds": 8,
+    "horizon_days": 7,
+    "context_days": 365,
+    "selection": "last 56 observed days in eight disjoint seven-day horizons",
+    "baseline_calibration": "last 56 resolved weekly-naive residuals before each cutoff",
+    "under_capacity_cost": 4.0,
+    "over_capacity_cost": 1.0,
+    "target_quantile": 0.8,
+    "capacity": "independent nonnegative integer daily capacity; no lead times or carryover",
+    "caveat": "Exploratory historical replay, not an untouched final test or proof of pretraining exclusion"
+  },
+  "versions": {
+    "python": "3.12.3",
+    "timestral": "1.0.0",
+    "torch": "2.15.0+cpu",
+    "numpy": "2.5.5",
+    "pandas": "3.1.2"
+  },
+  "metrics": {
+    "timestral_p50": {
+      "mae": 1122.767857142857,
+      "mean_pinball_at_0_8": 356.9178571428571,
+      "total_proxy_cost": 99937.0,
+      "under_capacity_units": 12354.0,
+      "over_capacity_units": 50521.0,
+      "fraction_actual_at_or_below_capacity": 0.5714285714285714
+    },
+    "timestral_p80": {
+      "mae": 1602.8214285714287,
+      "mean_pinball_at_0_8": 334.59999999999997,
+      "total_proxy_cost": 93688.0,
+      "under_capacity_units": 1310.0,
+      "over_capacity_units": 88448.0,
+      "fraction_actual_at_or_below_capacity": 0.9464285714285714
+    },
+    "weekly_naive": {
+      "mae": 1412.857142857143,
+      "mean_pinball_at_0_8": 591.4107142857143,
+      "total_proxy_cost": 165595.0,
+      "under_capacity_units": 28825.0,
+      "over_capacity_units": 50295.0,
+      "fraction_actual_at_or_below_capacity": 0.5714285714285714
+    },
+    "weekly_naive_calibrated_p80": {
+      "mae": 1950.9464285714287,
+      "mean_pinball_at_0_8": 543.992857142857,
+      "total_proxy_cost": 152318.0,
+      "under_capacity_units": 14355.0,
+      "over_capacity_units": 94898.0,
+      "fraction_actual_at_or_below_capacity": 0.7857142857142857
+    }
+  },
+  "folds": [
+    {
+      "fold": 0,
+      "context_start": "2011-11-07",
+      "context_end": "2012-11-05",
+      "forecast_start": "2012-11-06",
+      "forecast_end": "2012-11-12",
+      "p10_p90_coverage": 1.0,
+      "methods": {
+        "weekly_naive": {
+          "proxy_cost": 36754.0
+        },
+        "weekly_naive_calibrated_p80": {
+          "proxy_cost": 26175.0
+        },
+        "timestral_p50": {
+          "proxy_cost": 13798.0
+        },
+        "timestral_p80": {
+          "proxy_cost": 7551.0
+        }
+      }
+    },
+    {
+      "fold": 1,
+      "context_start": "2011-11-14",
+      "context_end": "2012-11-12",
+      "forecast_start": "2012-11-13",
+      "forecast_end": "2012-11-19",
+      "p10_p90_coverage": 0.8571428571428571,
+      "methods": {
+        "weekly_naive": {
+          "proxy_cost": 8106.0
+        },
+        "weekly_naive_calibrated_p80": {
+          "proxy_cost": 12023.0
+        },
+        "timestral_p50": {
+          "proxy_cost": 5448.0
+        },
+        "timestral_p80": {
+          "proxy_cost": 11273.0
+        }
+      }
+    },
+    {
+      "fold": 2,
+      "context_start": "2011-11-21",
+      "context_end": "2012-11-19",
+      "forecast_start": "2012-11-20",
+      "forecast_end": "2012-11-26",
+      "p10_p90_coverage": 0.42857142857142855,
+      "methods": {
+        "weekly_naive": {
+          "proxy_cost": 17326.0
+        },
+        "weekly_naive_calibrated_p80": {
+          "proxy_cost": 19288.0
+        },
+        "timestral_p50": {
+          "proxy_cost": 14369.0
+        },
+        "timestral_p80": {
+          "proxy_cost": 19016.0
+        }
+      }
+    },
+    {
+      "fold": 3,
+      "context_start": "2011-11-28",
+      "context_end": "2012-11-26",
+      "forecast_start": "2012-11-27",
+      "forecast_end": "2012-12-03",
+      "p10_p90_coverage": 0.8571428571428571,
+      "methods": {
+        "weekly_naive": {
+          "proxy_cost": 45899.0
+        },
+        "weekly_naive_calibrated_p80": {
+          "proxy_cost": 27671.0
+        },
+        "timestral_p50": {
+          "proxy_cost": 16872.0
+        },
+        "timestral_p80": {
+          "proxy_cost": 6735.0
+        }
+      }
+    },
+    {
+      "fold": 4,
+      "context_start": "2011-12-05",
+      "context_end": "2012-12-03",
+      "forecast_start": "2012-12-04",
+      "forecast_end": "2012-12-10",
+      "p10_p90_coverage": 0.8571428571428571,
+      "methods": {
+        "weekly_naive": {
+          "proxy_cost": 17381.0
+        },
+        "weekly_naive_calibrated_p80": {
+          "proxy_cost": 15617.0
+        },
+        "timestral_p50": {
+          "proxy_cost": 11138.0
+        },
+        "timestral_p80": {
+          "proxy_cost": 7111.0
+        }
+      }
+    },
+    {
+      "fold": 5,
+      "context_start": "2011-12-12",
+      "context_end": "2012-12-10",
+      "forecast_start": "2012-12-11",
+      "forecast_end": "2012-12-17",
+      "p10_p90_coverage": 1.0,
+      "methods": {
+        "weekly_naive": {
+          "proxy_cost": 7907.0
+        },
+        "weekly_naive_calibrated_p80": {
+          "proxy_cost": 9598.0
+        },
+        "timestral_p50": {
+          "proxy_cost": 9063.0
+        },
+        "timestral_p80": {
+          "proxy_cost": 4239.0
+        }
+      }
+    },
+    {
+      "fold": 6,
+      "context_start": "2011-12-19",
+      "context_end": "2012-12-17",
+      "forecast_start": "2012-12-18",
+      "forecast_end": "2012-12-24",
+      "p10_p90_coverage": 0.42857142857142855,
+      "methods": {
+        "weekly_naive": {
+          "proxy_cost": 12630.0
+        },
+        "weekly_naive_calibrated_p80": {
+          "proxy_cost": 20379.0
+        },
+        "timestral_p50": {
+          "proxy_cost": 14575.0
+        },
+        "timestral_p80": {
+          "proxy_cost": 15626.0
+        }
+      }
+    },
+    {
+      "fold": 7,
+      "context_start": "2011-12-26",
+      "context_end": "2012-12-24",
+      "forecast_start": "2012-12-25",
+      "forecast_end": "2012-12-31",
+      "p10_p90_coverage": 0.42857142857142855,
+      "methods": {
+        "weekly_naive": {
+          "proxy_cost": 19592.0
+        },
+        "weekly_naive_calibrated_p80": {
+          "proxy_cost": 21567.0
+        },
+        "timestral_p50": {
+          "proxy_cost": 14674.0
+        },
+        "timestral_p80": {
+          "proxy_cost": 22137.0
+        }
+      }
+    }
+  ],
+  "forecast_seconds": [
+    0.02138064800237771,
+    0.007080101997416932,
+    0.007106110999302473,
+    0.007932961998449173,
+    0.00952883499849122,
+    0.009828795002249535,
+    0.0068190020028850995,
+    0.00722125999891432
+  ],
+  "total_evaluation_seconds": 0.10566944000311196,
+  "scope": "Forecast and synthetic capacity-policy pilot; no LLM/agent/cloud services evaluated"
+}

@@ -1,0 +1,54 @@
+[project]
+name = "ahead-of-time-challenge"
+version = "0.1.0"
+description = "Development environment for the Mistral and ClickHouse Ahead of Time hackathon"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "clickhouse-connect",
+    "httpx",
+    "langfuse",
+    "mistralai[agents]",
+    "numpy",
+    "pandas",
+    "plotly",
+    "pyarrow",
+    "pydantic",
+    "python-dotenv",
+    "rich",
+    "scikit-learn",
+    "streamlit",
+    "timestral",
+    "torch",
+]
+
+[dependency-groups]
+dev = ["ipykernel", "jupyterlab", "pytest", "ruff"]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+timestral = { git = "https://github.com/mistralai/timestral.git", rev = "a534bdbd244d64f3d9d743f46c7bf6fc330ed4ff" }
+torch = [
+    { index = "pytorch-cpu", marker = "sys_platform == 'linux' or sys_platform == 'win32'" },
+]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.ruff.lint.per-file-ignores]
+"*.ipynb" = ["E402"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

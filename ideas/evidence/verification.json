@@ -1,0 +1,14 @@
+{
+  "checked_at_utc": "2026-12-01T20:20:11.296909+00:00",
+  "checks": {
+    "pinned_model_and_dataset_pilot_repeated": true,
+    "all_original_predictions_reproduced_exactly": true,
+    "all_four_method_metrics_reproduced_exactly": true,
+    "independently_recomputed_penalties_match": true,
+    "chronological_cutoffs_checked": true,
+    "prediction_rows": 224,
+    "distinct_evaluation_days": 56,
+    "folds": 8
+  },
+  "scope": "Numerical research pilot only; cloud and agent integrations not exercised"
+}

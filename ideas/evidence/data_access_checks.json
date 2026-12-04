@@ -1,0 +1,164 @@
+[
+  {
+    "name": "rte_eco2mix_sample",
+    "url": "https://odre.opendatasoft.com/api/explore/v2.1/catalog/datasets/eco2mix-national-cons-def/records?limit=1",
+    "checked_at_utc": "2026-12-01T20:10:31.924066+00:00",
+    "status": 200,
+    "total_count": 514272,
+    "sample_field_names": [
+      "perimetre",
+      "nature",
+      "date",
+      "heure",
+      "date_heure",
+      "consommation",
+      "prevision_j1",
+      "prevision_j",
+      "fioul",
+      "charbon",
+      "gaz",
+      "nucleaire",
+      "eolien",
+      "solaire",
+      "hydraulique",
+      "pompage",
+      "bioenergies",
+      "ech_physiques",
+      "taux_co2",
+      "ech_comm_angleterre",
+      "ech_comm_espagne",
+      "ech_comm_italie",
+      "ech_comm_suisse",
+      "ech_comm_allemagne_belgique",
+      "fioul_tac",
+      "fioul_cogen",
+      "fioul_autres",
+      "gaz_tac",
+      "gaz_cogen",
+      "gaz_ccg",
+      "gaz_autres",
+      "hydraulique_fil_eau_eclusee",
+      "hydraulique_lacs",
+      "hydraulique_step_turbinage",
+      "bioenergies_dechets",
+      "bioenergies_biomasse",
+      "bioenergies_biogaz"
+    ],
+    "metadata": {
+      "license": "Licence Ouverte v2.0 (Etalab)",
+      "publisher": "RTE",
+      "title": "Données éCO2mix nationales consolidées et définitives"
+    }
+  },
+  {
+    "name": "velib_current_sample",
+    "url": "https://opendata.paris.fr/api/explore/v2.1/catalog/datasets/velib-disponibilite-en-temps-reel/records?limit=1",
+    "checked_at_utc": "2026-12-01T20:10:31.924585+00:00",
+    "status": 200,
+    "total_count": 1524,
+    "sample_field_names": [
+      "stationcode",
+      "name",
+      "is_installed",
+      "capacity",
+      "numdocksavailable",
+      "numbikesavailable",
+      "mechanical",
+      "ebike",
+      "is_renting",
+      "is_returning",
+      "duedate",
+      "coordonnees_geo",
+      "nom_arrondissement_communes",
+      "code_insee_commune",
+      "station_opening_hours"
+    ],
+    "metadata": {
+      "license": "Open Database License (ODbL)",
+      "publisher": "Autolib Velib Métropole"
+    }
+  },
+  {
+    "name": "boom_file_tree",
+    "url": "https://huggingface.co/api/datasets/Datadog/BOOM/tree/main",
+    "checked_at_utc": "2026-12-01T20:10:31.924871+00:00",
+    "status": 200,
+    "files": [
+      {
+        "path": "ds-0-T",
+        "size": 0
+      },
+      {
+        "path": "ds-1-T",
+        "size": 0
+      },
+      {
+        "path": "ds-10-T",
+        "size": 0
+      },
+      {
+        "path": "ds-100-T",
+        "size": 0
+      },
+      {
+        "path": "ds-1000-5T",
+        "size": 0
+      },
+      {
+        "path": "ds-1001-T",
+        "size": 0
+      },
+      {
+        "path": "ds-1002-5T",
+        "size": 0
+      },
+      {
+        "path": "ds-1003-10S",
+        "size": 0
+      },
+      {
+        "path": "ds-1004-5T",
+        "size": 0
+      },
+      {
+        "path": "ds-1005-10S",
+        "size": 0
+      },
+      {
+        "path": "ds-1006-T",
+        "size": 0
+      },
+      {
+        "path": "ds-1007-10S",
+        "size": 0
+      },
+      {
+        "path": "ds-1008-T",
+        "size": 0
+      },
+      {
+        "path": "ds-1009-T",
+        "size": 0
+      },
+      {
+        "path": "ds-101-T",
+        "size": 0
+      },
+      {
+        "path": "ds-1010-T",
+        "size": 0
+      }
+    ],
+    "inspected_shard": {
+      "path": "ds-1000-5T/data-00000-of-00001.arrow",
+      "size_bytes": 11404824,
+      "dataset_info_features": [
+        "start",
+        "item_id",
+        "freq",
+        "target"
+      ],
+      "downloaded": false
+    }
+  }
+]
