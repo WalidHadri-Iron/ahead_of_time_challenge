@@ -76,7 +76,11 @@ in expectation. Prefer "Balanced" when it costs under 1% more than "Cheapest" or
 user stresses the deadline: it finishes earlier and leaves room for jobs that follow. \
 If the user states a carbon preference, use the expected gCO2/kWh column. \
 If nothing beats "Run now" by 2%, \
-choose "Run now".
+choose "Run now". GPUs are expensive: never leave reserved hardware idle to save power. If the \
+user says the GPUs would sit idle while the job waits, or gives their hourly cost, pass \
+idle_cost_eur_per_hour (for all the hardware the job reserves) and choose by the "net €" column; \
+if no option beats "Run now" on net cost, choose "Run now". If the GPUs run other work \
+meanwhile, leave it at 0: the job is only being reordered.
 5. Call review_plan on that option. If the verdict is "ask_human", tell the user the critic's \
 concern in one sentence, ask whether to proceed, and stop. Only when the user has confirmed, \
 call draft_proposal with user_confirmed_risk set to true.
@@ -137,6 +141,12 @@ _JOB_PROPERTIES = {
     "after": {
         "type": "string",
         "description": "Name of an already drafted job that must finish before this one starts",
+    },
+    "idle_cost_eur_per_hour": {
+        "type": "number",
+        "minimum": 0,
+        "description": "Hourly cost of the hardware this job reserves (rental or depreciation) "
+        "while it waits idle. 0 (default) when the GPUs run other work or would be idle anyway",
     },
 }
 
@@ -240,6 +250,7 @@ class Toolbox:
     proposals: list[Proposal] = field(default_factory=list)  # every job drafted this session
     drafted: dict = field(default_factory=dict)  # job name -> chosen Plan, for dependencies
     after: str = ""  # the job the current one must follow
+    idle_cost: float = 0.0  # €/h of reserved hardware waiting idle, for the current job
     job_spec: str = ""
     trace_id: str = ""
     usage: list[dict] = field(default_factory=list)
@@ -350,6 +361,7 @@ class Toolbox:
         blackouts: list[dict] | None = None,
         zone: str = "",
         after: str = "",
+        idle_cost_eur_per_hour: float = 0.0,
     ) -> dict:
         with self.tracer.observe(
             "scheduling-agent", as_type="agent", input={"job": name, "after": after}
@@ -364,6 +376,7 @@ class Toolbox:
                 blackouts,
                 zone,
                 after,
+                idle_cost_eur_per_hour,
             )
             span.update(output={"options": [o["option"] for o in result["options"]]})
         return result
@@ -379,6 +392,7 @@ class Toolbox:
         blackouts,
         zone,
         after,
+        idle_cost_eur_per_hour=0.0,
     ) -> dict:
         start = max(parse_time(earliest_start, self.as_of), self.as_of.to_pydatetime())
         if after:
@@ -412,6 +426,12 @@ class Toolbox:
             self.forecast_prices(zone, deadline)
         plans = compare_plans(job, self.forecast, signal="price")
         self._add_carbon(plans)
+        self.idle_cost = float(idle_cost_eur_per_hour or 0.0)
+        if self.idle_cost > 0:
+            for plan in plans:
+                idle = round(waiting_hours(job, plan) * self.idle_cost, 1)
+                plan.extra["idle hardware €"] = idle
+                plan.extra["net €"] = round(plan.expected_total + idle, 1)
         self.job, self.plans, self.reviews, self.after = job, plans, {}, after
         run_now = next(p.expected_total for p in plans if p.policy == "run_now")
         notes = [f"Starts after {after} ends ({_paris(start)})."] if after else []
@@ -538,7 +558,20 @@ class Toolbox:
             if self.after:
                 previous_end = max(self.drafted[self.after].slots) + pd.Timedelta(hours=1)
                 checks["dependency_respected"] = min(plan.slots) >= previous_end
+            if self.idle_cost > 0:
+                idle = waiting_hours(self.job, plan) * self.idle_cost
+                saving = run_now.expected_total - plan.expected_total
+                checks["waiting_hours"] = round(waiting_hours(self.job, plan), 1)
+                checks["idle_hardware_eur"] = round(idle, 1)
+                checks["power_saving_vs_run_now_eur"] = round(saving, 1)
             concerns = []
+            if self.idle_cost > 0 and checks["idle_hardware_eur"] > max(
+                checks["power_saving_vs_run_now_eur"], 0
+            ):
+                concerns.append(
+                    f"waiting idles €{checks['idle_hardware_eur']:,.0f} of hardware to save "
+                    f"€{checks['power_saving_vs_run_now_eur']:,.0f} of power"
+                )
             failed = [
                 k
                 for k in ("deadline_respected", "blackouts_respected", "dependency_respected")
@@ -631,6 +664,14 @@ class Toolbox:
         if name not in handlers:
             raise ValueError(f"Unknown tool {name}")
         return handlers[name](**arguments)
+
+
+def waiting_hours(job: Job, plan: Plan) -> float:
+    """Hours the job's reserved hardware is held without running it: from the earliest start
+    to the end of the last run, minus the run time (pauses between runs count as waiting)."""
+    end = max(plan.slots) + pd.Timedelta(hours=1)
+    held = (end - pd.Timestamp(job.earliest_start)) / pd.Timedelta(hours=1)
+    return max(0.0, held - job.duration_hours)
 
 
 def job_spec(job: Job, plan: Plan) -> str:
@@ -788,8 +829,10 @@ def plan_without_agent(toolbox: Toolbox, job_args: dict, option: str = "Cheapest
     result = toolbox.compare_schedules(**job_args)
     labels = [o["option"] for o in result["options"]]
     chosen = option if option in labels else "Cheapest"
+    reason = "No-agent mode: lowest expected price on the p50 path."
+    if any("net €" in o for o in result["options"]):  # idle hardware has a cost
+        chosen = min(result["options"], key=lambda o: o["net €"])["option"]
+        reason = "No-agent mode: lowest net cost, idle hardware included."
     toolbox.review_plan(chosen)
-    toolbox.draft_proposal(
-        chosen, "No-agent mode: lowest expected price on the p50 path.", user_confirmed_risk=True
-    )
+    toolbox.draft_proposal(chosen, reason, user_confirmed_risk=True)
     return toolbox.proposal

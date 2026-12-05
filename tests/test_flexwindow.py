@@ -413,3 +413,25 @@ def test_dependent_job_starts_after_the_drafted_one_and_avoids_the_demo():
     training_end = max(toolbox.drafted["training"].slots)
     assert min(toolbox.drafted["evaluation"].slots) > training_end
     assert len(toolbox.proposals) == 2
+
+
+def test_idle_hardware_cost_makes_the_critic_stop_a_plan_that_waits():
+    store = make_store()
+    as_of = pd.Timestamp("2026-10-20 15:00", tz="Europe/Paris").tz_convert("UTC")
+    toolbox = Toolbox(
+        store=store, model=FakeModel(), as_of=as_of, tracer=Tracer(client=None), sub_model=None
+    )
+    deadline = (as_of + pd.Timedelta(hours=60)).isoformat()
+    result = toolbox.compare_schedules(6, 80, deadline, idle_cost_eur_per_hour=20.0)
+    options = {o["option"]: o for o in result["options"]}
+    assert options["Run now"]["idle hardware €"] == 0.0
+    assert all("net €" in o for o in options.values())
+    cheapest = next(p for p in toolbox.plans if p.label == "Cheapest")
+    assert min(cheapest.slots) > as_of  # the cheapest plan waits for cheaper hours
+    review = toolbox.review_plan("Cheapest")
+    assert review["verdict"] == "ask_human"
+    assert any("idles" in c for c in review["concerns"])
+    assert toolbox.review_plan("Run now")["verdict"] == "ok"
+    # Without an idle cost the same job is only reordered, so waiting is not a concern.
+    toolbox.compare_schedules(6, 80, deadline)
+    assert not any("idles" in c for c in toolbox.review_plan("Cheapest")["concerns"])

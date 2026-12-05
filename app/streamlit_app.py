@@ -27,10 +27,11 @@ load_config()
 st.set_page_config(page_title="GridFlex", page_icon="⚡", layout="wide")
 
 DEMO_REQUEST = (
-    "We have three computing jobs to finish before Monday 09:00. Training takes 12 hours at "
-    "300 kW and can pause up to 3 times, evaluation takes 4 hours at 300 kW and must run after "
-    "training, and the backup takes 2 hours at 50 kW. Keep the GPUs free during Sunday's customer "
-    "demo from 14:00 to 17:00. Minimize electricity cost and prefer cleaner energy."
+    "Three flexible jobs in our queue must finish before Monday 09:00; the GPUs run other work "
+    "meanwhile. The fine-tune takes 12 hours at 300 kW and can pause up to 3 times, the evaluation "
+    "takes 4 hours at 300 kW and must run after the fine-tune, and the backup takes 2 hours at "
+    "50 kW. Keep the GPUs free during Sunday's customer demo from 14:00 to 17:00. Minimize "
+    "electricity cost and prefer cleaner energy."
 )
 AGENT_NAMES = {
     "forecast_prices": "Forecast agent",
@@ -117,7 +118,8 @@ with st.sidebar:
 st.title("⚡ GridFlex")
 st.caption(
     "Run compute when energy makes sense. Timestral forecasts power prices beyond the ones "
-    "already published, a team of Mistral agents schedules your flexible jobs, and you approve."
+    "already published, a team of Mistral agents schedules the flexible part of your queue "
+    "without leaving GPUs idle, and you approve."
 )
 
 
@@ -259,12 +261,20 @@ with plan_tab:
             "approval gate."
         )
         with st.form("job"):
-            c = st.columns(5)
-            name = c[0].text_input("Job", "training")
+            c = st.columns(6)
+            name = c[0].text_input("Job", "fine-tune")
             hours = c[1].number_input("Duration (h)", 1, 72, 12)
             power = c[2].number_input("Power (kW)", 1.0, 100000.0, 300.0)
             deadline_h = c[3].number_input("Finish within (h)", 2, 96, 66)
             chunks = c[4].number_input("Max runs", 1, 8, 3)
+            idle_cost = c[5].number_input(
+                "Idle GPU cost (€/h)",
+                0.0,
+                100000.0,
+                0.0,
+                help="Hourly cost of the hardware this job reserves if it would sit idle while "
+                "waiting. Leave 0 when the GPUs run other work meanwhile.",
+            )
             submitted = st.form_submit_button("Plan it")
         if submitted:
             toolbox = toolbox_for_session()
@@ -280,6 +290,7 @@ with plan_tab:
                         "power_kw": float(power),
                         "deadline": deadline,
                         "max_chunks": int(chunks),
+                        "idle_cost_eur_per_hour": float(idle_cost),
                     },
                 )
             except Exception as exc:

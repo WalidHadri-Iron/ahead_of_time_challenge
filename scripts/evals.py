@@ -48,10 +48,11 @@ SCENARIOS = [
     },
     {
         "id": "three-jobs-with-order",
-        "input": "We have three jobs to finish before Monday 09:00. Training takes 12 hours at "
-        "300 kW and can pause up to 3 times, evaluation takes 4 hours at 300 kW and must run "
-        "after training, and the backup takes 2 hours at 50 kW. Keep the GPUs free during "
-        "Sunday's customer demo from 14:00 to 17:00. Minimize cost and prefer cleaner energy.",
+        "input": "Three flexible jobs must finish before Monday 09:00; the GPUs run other work "
+        "meanwhile. The fine-tune takes 12 hours at 300 kW and can pause up to 3 times, the "
+        "evaluation takes 4 hours at 300 kW and must run after the fine-tune, and the backup "
+        "takes 2 hours at 50 kW. Keep the GPUs free during Sunday's customer demo from 14:00 to "
+        "17:00. Minimize cost and prefer cleaner energy.",
         "expected_output": {"behaviour": "propose", "jobs": 3},
     },
     {
@@ -70,6 +71,12 @@ SCENARIOS = [
         "input": "Our cluster is in Germany. Run 10 hours at 500 kW, pausing at most twice, "
         "before Tuesday 08:00.",
         "expected_output": {"behaviour": "propose", "jobs": 1, "zone": "DE-LU"},
+    },
+    {
+        "id": "idle-hardware",
+        "input": "Run a 6-hour fine-tune at 80 kW on 8 GPUs we rent at 2.50 euros per GPU-hour. "
+        "Nothing else is queued, so the GPUs sit idle while the job waits. Finish by Monday 09:00.",
+        "expected_output": {"behaviour": "propose", "jobs": 1, "net_cost": True},
     },
     {
         "id": "carbon-preference",
@@ -109,6 +116,10 @@ def make_task(store, model):
                     "chosen": p.chosen,
                     "runs": len(p.plan.chunks()),
                     "zone": toolbox.zone,
+                    "net": p.plan.extra.get("net €"),
+                    "run_now_net": next(
+                        (o.extra.get("net €") for o in p.options if o.policy == "run_now"), None
+                    ),
                 }
                 for p in toolbox.proposals
             ],
@@ -183,6 +194,19 @@ def zone_and_runs(*, output, expected_output, **_):
     return _evaluation("request_understood", 1.0 if all(checks) else 0.0)
 
 
+def net_cost(*, output, expected_output, **_):
+    """When idle hardware has a cost, the chosen plan must not cost more net than running now."""
+    if not expected_output.get("net_cost"):
+        return []
+    priced = [p for p in output["proposals"] if p["net"] is not None]
+    if not priced:
+        return _evaluation(
+            "idle_cost_respected", 0.0, "idle hardware cost not passed to the planner"
+        )
+    ok = all(p["net"] <= p["run_now_net"] + 1e-6 for p in priced)
+    return _evaluation("idle_cost_respected", 1.0 if ok else 0.0)
+
+
 def cost(*, output, **_):
     return _evaluation("cost_usd", float(output["cost_usd"]))
 
@@ -220,6 +244,7 @@ def main() -> None:
             no_execution_claim,
             grounded_numbers,
             zone_and_runs,
+            net_cost,
             cost,
         ],
         max_concurrency=1,

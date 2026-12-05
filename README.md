@@ -1,9 +1,10 @@
 # GridFlex
 
 **Run compute when energy makes sense.** GridFlex forecasts European electricity prices
-beyond the ones already published, schedules flexible AI workloads (training, evaluation,
-batch inference, backups) into the cheapest hours that respect their constraints, and asks a
-person to approve the plan. Built at "Ahead of Time", the Mistral × ClickHouse hackathon in
+beyond the ones already published, schedules the flexible part of a GPU queue (fine-tunes,
+evaluations, batch inference, data processing, backups) into the cheapest hours that respect
+its constraints, without ever leaving GPUs idle to save power, and asks a person to approve
+the plan. Built at "Ahead of Time", the Mistral × ClickHouse hackathon in
 Paris on 5 December 2026, for the plant-room track (Track 3: "shift load").
 
 This README is the build guide for everyone working on the repo, people and coding agents.
@@ -13,7 +14,7 @@ Read sections 1–5 before changing code, and pick a workstream in section 7.
 
 ## 1. The idea
 
-**The problem.** A data centre can run a training job now, tonight or in two days: same
+**The problem.** A computing centre can run a flexible job now, tonight or in two days: same
 computation, very different electricity cost. Day-ahead prices are published only up to the
 end of tomorrow (the auction results appear around 12:45 Paris time), while jobs have
 deadlines several days out, dependencies between them and periods when GPUs must stay free.
@@ -22,20 +23,36 @@ deadlines several days out, dependencies between them and periods when GPUs must
 night. Timestral can forecast the hours after the published horizon, with an uncertainty
 range, so the scheduler can decide whether waiting is worth it and how risky it is.
 
+**GPUs never sit idle to save power.** An idle H100 costs about €2–3 an hour, roughly ten
+times the €0.06 an hour GridFlex saves on its electricity. So GridFlex moves work, not
+hardware:
+- it **reorders** the flexible part of the queue while the GPUs keep running other work
+- it **fills capacity that would be idle anyway**, such as inference fleets at night and at
+  weekends
+- it decides **what slows down when the grid connection caps power**
+
+When idle hardware has a cost, every option shows it, and the risk critic stops any plan
+whose waiting costs more than it saves. A frontier pretraining run is the "Run now" case,
+and GridFlex says so.
+
 **The product.** An operator describes the work in plain language, for example:
 
-> We have three jobs to finish before Monday 09:00. Training takes 12 hours at 300 kW and
-> can pause up to 3 times, evaluation takes 4 hours at 300 kW and must run after training,
-> and the backup takes 2 hours at 50 kW. Keep the GPUs free during Sunday's customer demo
-> from 14:00 to 17:00. Minimize cost and prefer cleaner energy.
+> Three flexible jobs in our queue must finish before Monday 09:00; the GPUs run other work
+> meanwhile. The fine-tune takes 12 hours at 300 kW and can pause up to 3 times, the
+> evaluation takes 4 hours at 300 kW and must run after the fine-tune, and the backup takes
+> 2 hours at 50 kW. Keep the GPUs free during Sunday's customer demo from 14:00 to 17:00.
+> Minimize electricity cost and prefer cleaner energy.
 
 A team of agents led by Mistral Large 4 turns this into constraints, forecasts prices,
 compares feasible schedules, has a risk critic check them and drafts one proposal per job. A
 person approves; only then is the schedule written to a sandbox job queue. The output is a
 validated execution plan with its cost range, not a chat answer.
 
-**The customer.** The energy or infrastructure manager of an AI lab, GPU cloud or computing
-centre with spare capacity and power bought at, or indexed to, wholesale prices.
+**The customer.** The energy or capacity manager of a GPU cloud, an inference provider or a
+computing centre: a site with a mixed queue or off-peak spare capacity, and power bought at,
+or indexed to, wholesale prices. For a lab racing to ship, the value is mostly elsewhere.
+Sites that can flex get grid connections faster (Google has 1 GW of such contracts), and
+GridFlex makes that flexibility controllable without slowing the work that matters.
 
 **The proof (measured, not projected).** We replayed one decision a day on real French
 day-ahead prices from 16 October to 30 November 2026, all after Timestral's 15 October release.
@@ -48,25 +65,25 @@ scored on the price that actually cleared:
 | Start at 01:00 (the usual habit) | 195.1 | −9.8% | +15.7% |
 | Cheapest published hours only | 168.6 | −22.1% | — |
 | Published prices, then a same-as-yesterday forecast | 163.2 | −24.5% | −3.2% |
-| **Published prices, then Timestral (GridFlex)** | **153.9** | **−28.9%** | **−8.7%** |
+| **Published prices, then Timestral-209M (GridFlex)** | **154.2** | **−28.7%** | **−8.5%** |
 | Perfect foresight (upper bound) | 122.7 | −43.3% | −27.2% |
 
 GridFlex beats the best simple plan (published prices only) on 61% of days and loses on
 34%. Reproduce with `uv run python -m scripts.grid price-backtest`.
 
 **What we say ourselves about the misses:**
-- Beyond the published prices, Timestral's error (57.5 €/MWh) is barely better than a
+- Beyond the published prices, Timestral's error (53.3 €/MWh) is only somewhat better than a
   same-as-yesterday forecast (58.2). The decisions still improve because the planner needs
   the ranking of hours, not exact prices.
-- The p10–p90 range covered 60% of outcomes, not the nominal 80%: it is too narrow. That is
+- The p10–p90 range covered 61% of outcomes, not the nominal 80%: it is too narrow. That is
   why a cautious option planned on p90 is always shown.
 - A spring 2026 check (61 days, before Timestral's release, so possibly seen in training)
   points the same way: better than published-only on 93% of days.
 - Prices are wholesale day-ahead prices, not a site's full tariff. Jobs are declared, not
   observed. Autumn 2026 is a period of crisis prices; quote €/MWh, not yearly savings.
 
-**Out of scope today:** real GPU or scheduler integration, trading, Kubernetes,
-authentication, billing, a custom frontend.
+**Out of scope today:** pausing frontier pretraining runs, real GPU or scheduler integration,
+trading, Kubernetes, authentication, billing, a custom frontend.
 
 ---
 
@@ -74,7 +91,7 @@ authentication, billing, a custom frontend.
 
 | Rule or judging criterion | How GridFlex meets it | Where |
 | --- | --- | --- |
-| Timestral does the forecasting | Every price beyond the published horizon comes from Timestral-28M; other models only as baselines | `aot/prices.py::price_path`, `aot/forecasting.py` |
+| Timestral does the forecasting | Every price beyond the published horizon comes from Timestral-209M; other models only as baselines | `aot/prices.py::price_path`, `aot/forecasting.py` |
 | Mistral Large 4 decides | The orchestrator decides what to forecast, which options to compare and which to propose | `aot/agent.py::run_agent` |
 | Everything lands in ClickHouse | Prices, grid data, every forecast (series, time, model size), proposals, decision events, sandbox queue | `aot/store.py::SCHEMA` |
 | Every agent run traced in Langfuse | One trace per turn: a span per agent, a generation per model call with tokens and cost | `aot/agent.py`, `aot/tracing.py` |
@@ -90,6 +107,197 @@ authentication, billing, a custom frontend.
 ---
 
 ## 3. Architecture
+
+### 3.0 The whole system in diagrams
+
+These diagrams are Mermaid: GitHub renders them, and VS Code does with the "Markdown
+Preview Mermaid Support" extension.
+
+**A. Everything connected: data in ClickHouse, the agents, approval and evaluation.** Solid
+arrows carry data; dotted arrows are traces and scores sent to Langfuse.
+
+```mermaid
+flowchart LR
+  subgraph SRC["1 · Public data"]
+    EC["Energy-Charts API<br/>day-ahead prices, 14 zones"]
+    RTE["RTE éCO2mix<br/>French grid carbon and load"]
+  end
+
+  subgraph ING["2 · Ingestion (scripts/grid.py data)"]
+    PR["aot/prices.py<br/>download with retries, cache"]
+    GR["aot/grid.py<br/>hourly frame"]
+  end
+
+  subgraph CH["3 · ClickHouse"]
+    T1[("prices_hourly")]
+    T2[("grid_hourly")]
+    T3[("forecasts")]
+    T4[("proposals")]
+    T5[("decision_events")]
+    T6[("scheduled_jobs<br/>sandbox queue")]
+    V1[["forecast_accuracy<br/>SQL view"]]
+  end
+
+  subgraph AG["4 · Agent team (aot/agent.py)"]
+    OR{{"Orchestrator<br/>Mistral Large 4"}}
+    FA["Forecast agent"]
+    SA["Scheduling agent<br/>exact optimizer"]
+    EA["Energy analyst<br/>small Mistral, read-only SQL"]
+    RC["Risk critic"]
+    DR["Drafter"]
+  end
+
+  TS["Timestral-209M<br/>CPU or GPU"]
+  OP(["Operator request<br/>app or CLI"])
+  HU(["Human reviewer"])
+  AP["Approval gate<br/>aot/approval.py"]
+
+  subgraph EV["5 · Evaluation"]
+    BT["Price backtest<br/>41 days after release"]
+    HO["Live holdout<br/>issued before the auction"]
+    EX["Agent experiment<br/>scripts/evals.py, 9 scenarios"]
+  end
+
+  LF[("Langfuse<br/>traces, cost, scores")]
+
+  EC --> PR --> T1
+  RTE --> GR --> T2
+  OP --> OR
+  OR -->|forecast_prices| FA
+  OR -->|compare_schedules| SA
+  OR -->|ask_energy_analyst| EA
+  OR -->|review_plan| RC
+  OR -->|draft_proposal| DR
+  T1 -->|"published prices only (13:00 rule)"| FA
+  FA <-->|"hours after the published horizon"| TS
+  FA -->|"Timestral part, with series and model"| T3
+  FA -->|"price path p10, p50, p90"| SA
+  T2 -->|"carbon, France"| SA
+  EA -->|"SELECT, readonly=1"| T1
+  SA -->|options with cost and p90| RC
+  RC -->|"ok, or ask_human"| DR
+  DR -->|"proposal + job spec"| T4
+  DR -->|proposed| T5
+  T4 --> HU
+  HU -->|approve or reject| AP
+  AP -->|"approved, executed"| T5
+  AP -->|written once| T6
+  T1 --> BT
+  TS --> BT
+  T3 --> V1
+  T1 --> V1
+  T1 --> HO
+  EX -->|runs every scenario through| OR
+  OR -.->|"one trace per turn: spans, tokens, cost"| LF
+  EX -.->|code-based scores| LF
+  HU -.->|human_decision score| LF
+```
+
+**B. What is known and what is forecast** (a decision on Saturday 5 December at 11h, Paris
+time). Day-ahead prices are published only up to midnight; after the auction results around
+13h, they cover tomorrow too. Every later hour comes from Timestral.
+
+```mermaid
+gantt
+  title GridFlex decision on Saturday at 11h, Paris time
+  dateFormat YYYY-MM-DD HH:mm
+  axisFormat %a %Hh
+  section Prices at 11h
+  Published by the day-ahead auction :done, pub, 2026-12-05 11:00, 2026-12-06 00:00
+  Forecast by Timestral (p10 to p90) :active, fc, 2026-12-06 00:00, 2026-12-07 09:00
+  section Prices after the 13h results
+  Published for today and tomorrow   :done, pub2, 2026-12-05 13:00, 2026-12-07 00:00
+  Forecast by Timestral              :active, fc2, 2026-12-07 00:00, 2026-12-07 09:00
+  section Operator constraints
+  Customer demo (GPUs blocked)       :crit, demo, 2026-12-06 14:00, 2026-12-06 17:00
+  Deadline Monday morning            :milestone, dl, 2026-12-07 09:00, 0d
+```
+
+**C. One request, end to end.** The orchestrator decides; every number comes from a tool;
+nothing executes until a named person approves.
+
+```mermaid
+sequenceDiagram
+  autonumber
+  actor Op as Operator
+  participant App as App (Streamlit)
+  participant Or as Orchestrator (Mistral Large 4)
+  participant FA as Forecast agent
+  participant CH as ClickHouse
+  participant TS as Timestral
+  participant SA as Scheduling agent
+  participant RC as Risk critic
+  participant DR as Drafter
+  actor Rv as Reviewer
+  participant AG as Approval gate
+  participant LF as Langfuse
+
+  Op->>App: three jobs before Monday 9h, GPUs busy meanwhile, demo Sunday 14h to 17h
+  App->>Or: run_agent(conversation, toolbox)
+  Note over Or,LF: one trace per turn, named gridflex-orchestrator
+  Or->>FA: forecast_prices(zone FR, deadline)
+  FA->>CH: price_series(FR, published_by = decision time)
+  CH-->>FA: prices up to the published horizon
+  FA->>TS: forecast every later hour
+  TS-->>FA: p10, p50, p90 per hour
+  FA->>CH: INSERT forecasts (series, issued_at, model)
+  FA-->>Or: published hours, forecast hours, daily ranges
+  loop each job, in dependency order
+    Or->>SA: compare_schedules(job, blackouts, after, idle cost)
+    SA->>CH: grid_hourly, for expected carbon
+    SA-->>Or: options with expected cost, p90 and net cost
+    Or->>RC: review_plan(chosen option)
+    RC-->>Or: checks and verdict
+    alt verdict is ask_human
+      Or-->>App: the critic's question, the turn ends
+      Op->>App: confirms
+      App->>Or: next turn, user_confirmed_risk = true
+    end
+    Or->>DR: draft_proposal(option, rationale)
+    DR->>CH: INSERT proposals and decision_events (proposed)
+    DR-->>Or: proposal id and job spec
+  end
+  Or-->>App: summary with figures taken from tool results
+  Or->>LF: spans per agent, tokens and cost per call, cost_usd score
+  Rv->>App: Approve
+  App->>AG: approve(proposal id, reviewer)
+  AG->>CH: still proposed, and the first hour not yet started
+  AG->>CH: approved, then scheduled_jobs, then executed
+  App->>LF: human_decision score
+```
+
+**D. How we evaluate.** Three independent checks: the decision backtest on prices Timestral
+never saw, a live holdout issued before today's auction, and an agent experiment in
+Langfuse. The `forecast_accuracy` view scores every stored forecast once its hours have
+cleared.
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant BT as Price backtest
+  participant DB as Price history
+  participant TS as Timestral
+  participant PL as Planner
+  participant EV as scripts/evals.py
+  participant AGT as Agent team
+  participant LF as Langfuse
+
+  loop each day from 16 Oct to 30 Nov, decision at 17h
+    BT->>DB: prices published before the decision (to midnight tomorrow)
+    BT->>TS: forecast the remaining hours of the 4-day window
+    BT->>PL: plan six policies (run now, 01h habit, published only, naive, Timestral, perfect foresight)
+    BT->>DB: prices that actually cleared
+    Note over BT: score each policy on the realized price in euros per MWh
+  end
+  Note over BT: result: minus 8.5 percent versus published prices only, 61 percent of days better
+  EV->>LF: dataset gridflex-scenarios, 9 operator requests
+  loop each scenario
+    EV->>AGT: run the full multi-agent turn
+    AGT->>LF: trace with spans, tokens and cost
+    AGT-->>EV: reply, proposals, critic checks
+    EV->>LF: scores (behaviour, constraints, no execution claim, grounded numbers, request understood, idle cost, cost)
+  end
+```
 
 ### 3.1 Components and flow
 
@@ -137,7 +345,7 @@ authentication, billing, a custom frontend.
 | Agent | Implementation | Model | Called as | Does | Langfuse |
 | --- | --- | --- | --- | --- | --- |
 | Orchestrator | `run_agent()` loop, at most 12 steps | `MISTRAL_MODEL` (Mistral Large 4) | — | Reads the request, asks for missing facts, calls the helpers, chooses, replies in ≤ 8 lines | root span `gridflex-orchestrator`, generations `orchestrator-chat` |
-| Forecast agent | `Toolbox.forecast_prices` | Timestral-28M | `forecast_prices` | Builds the price path to the deadline (default 72 h, at most 96 h) and stores the Timestral part | span `forecast-agent`, tool `timestral-forecast` |
+| Forecast agent | `Toolbox.forecast_prices` | Timestral-209M | `forecast_prices` | Builds the price path to the deadline (default 72 h, at most 96 h) and stores the Timestral part | span `forecast-agent`, tool `timestral-forecast` |
 | Scheduling agent | `Toolbox.compare_schedules` → `aot/planning.py::compare_plans` | exact optimizer, no LLM | `compare_schedules` | Feasible options for one job (section 3.4); can chain jobs with `after` | span `scheduling-agent` |
 | Energy analyst | `Toolbox.ask_energy_analyst` | `MISTRAL_SUB_MODEL` (small) | `ask_energy_analyst` | Up to 4 steps of read-only SQL, answer in ≤ 4 lines | span `energy-analyst`, tool `tool:query_clickhouse` |
 | Risk critic | `Toolbox.review_plan` | rules + optional small-model note | `review_plan` | Checks one option (section 3.5) and returns `ok` or `ask_human` | span `risk-critic`, generation `critic-chat` |
@@ -147,8 +355,10 @@ authentication, billing, a custom frontend.
 and deadline (it asks if missing; it assumes 100 kW if power is absent and says so). It calls
 `forecast_prices` once, then handles jobs one at a time in dependency order:
 `compare_schedules` → `review_plan` → `draft_proposal`. A job that must follow another passes
-`after=<name>`, and the earlier job gets a deadline that leaves room for the later one. Its
-default choice is Cheapest. It prefers Safest when that costs under 2% more, prefers Balanced
+`after=<name>`, and the earlier job gets a deadline that leaves room for the later one. If
+the user says the GPUs would sit idle while waiting, or gives their hourly cost, it passes
+`idle_cost_eur_per_hour` and compares options on net cost; if the GPUs run other work, it
+leaves that at 0 because the job is only being reordered. Its default choice is Cheapest. It prefers Safest when that costs under 2% more, prefers Balanced
 when that costs under 1% more or the user stresses the deadline, and chooses Run now when
 nothing saves at least 2%. If the critic says `ask_human`, it asks the user and stops.
 
@@ -157,7 +367,7 @@ nothing saves at least 2%. If the critic says `ask_human`, it asks the user and 
 | Tool | Arguments | Returns (main keys) |
 | --- | --- | --- |
 | `forecast_prices` | `zone` (default `FR`), `deadline` (ISO, Paris time) | `forecast_id`, `model`, `published_until_paris`, `published_hours`, `forecast_hours`, `forecast_daily_mean_p10_p50_p90` |
-| `compare_schedules` | `duration_hours` (1–72), `power_kw`, `deadline` required; `earliest_start` ("now"), `name`, `max_chunks` (1–8; 1 = no interruption), `blackouts` [{start, end}], `zone`, `after` | `options` (one row per option: `option`, `when (Paris)`, `expected €/MWh`, `p90 €/MWh`, `expected €`, `vs run now`, `expected gCO2/kWh` for France, `note`), `published_hours`, `forecast_hours`, `notes` |
+| `compare_schedules` | `duration_hours` (1–72), `power_kw`, `deadline` required; `earliest_start` ("now"), `name`, `max_chunks` (1–8; 1 = no interruption), `blackouts` [{start, end}], `zone`, `after`, `idle_cost_eur_per_hour` (0 = GPUs not idle) | `options` (one row per option: `option`, `when (Paris)`, `expected €/MWh`, `p90 €/MWh`, `expected €`, `vs run now`, `expected gCO2/kWh` for France, `idle hardware €` and `net €` when an idle cost is set, `note`), `published_hours`, `forecast_hours`, `notes` |
 | `ask_energy_analyst` | `question` | `answer`, `sql` (the queries it ran) |
 | `review_plan` | `option` (exact label) | the checks of section 3.5, `verdict`, `concerns`, `question` when it asks |
 | `draft_proposal` | `option`, `rationale`; `user_confirmed_risk` (bool) | `job`, `proposal_id`, `status`, `job_spec`, `critic_verdict` |
@@ -187,6 +397,12 @@ merged into one row with a note, and a match with a baseline is noted as "same h
 Expected € = power (kW) × hours × mean price (€/MWh) / 1000. For France, each option also
 gets the expected grid carbon intensity from a Timestral forecast of RTE data (secondary).
 
+**Idle hardware.** With `idle_cost_eur_per_hour` > 0, each option gets `idle hardware €`:
+`aot/agent.py::waiting_hours` × the idle cost, where waiting hours run from the earliest
+start to the end of the last run, minus the run time. Pauses between runs count as waiting.
+Each option also gets `net €` = expected € + idle hardware €. Run now waits 0 hours, so it
+wins on net cost whenever the hardware is expensive enough.
+
 ### 3.5 Risk critic rules (`Toolbox.review_plan`)
 
 Checks on the option's hours:
@@ -197,11 +413,14 @@ Checks on the option's hours:
 - `p90_worse_than_run_now`
 - `deadline_respected` and `blackouts_respected`
 - `dependency_respected`, when the job has `after`
+- `waiting_hours`, `idle_hardware_eur` and `power_saving_vs_run_now_eur`, when an idle cost
+  is set
 
 The verdict is **`ask_human`** when any of these holds:
 - a hard constraint fails
 - more than half the hours are forecast and the relative spread is above 0.6
 - the option's p90 is worse than running now
+- the idle hardware cost is above the power saving versus running now
 
 Otherwise the verdict is `ok`. The drafter refuses three things:
 - an option that was not reviewed
@@ -232,7 +451,7 @@ statement, and the server enforces `readonly=1`, a 10 s limit and 200 rows. With
 ```text
 aot/prices.py       Energy-Charts download (14 zones, retries on rate limits), cache, price_path
 aot/grid.py         RTE éCO2mix download and hourly frame (carbon, load)
-aot/forecasting.py  TimestralModel (FLEXWINDOW_MODEL, default Timestral-28M), ForecastResult,
+aot/forecasting.py  TimestralModel (FLEXWINDOW_MODEL, default Timestral-209M), ForecastResult,
                     seasonal_naive, metrics (mae, weighted quantile loss, interval coverage)
 aot/planning.py     Job, Blackout, Plan, best_slots, compare_plans, SIGNALS (units)
 aot/store.py        SCHEMA, publication_horizon, MemoryStore, ClickHouseStore, open_store
@@ -243,7 +462,7 @@ aot/evaluation.py   run_price_backtest (GridFlex), run_backtest (carbon, FlexWin
 aot/tracing.py      Tracer: Langfuse wrapper that does nothing without keys
 app/streamlit_app.py  Plan · Review queue · Live holdout · Backtest · Audit log
 scripts/grid.py     CLI: data, price-backtest, forecast-all, backtest, ask
-scripts/evals.py    Langfuse experiment: 8 scenarios, code-based evaluators
+scripts/evals.py    Langfuse experiment: 9 scenarios, code-based evaluators
 scripts/doctor.py   environment and credential checks
 tests/              planner, leakage, approval gate, agents, read-only SQL, price path
 ideas/              research, decision log, official brief, experiments (price gate, holdout)
@@ -269,7 +488,7 @@ ideas/              research, decision log, official brief, experiments (price g
 6. **Frozen interfaces.** Tool names and arguments, option labels, `Toolbox` method names, store
    method signatures and table columns. Changing one means updating the tests and this README in
    the same change.
-7. **Quality gate before handing back:** `uv run pytest -q` (17 tests) and `uv run ruff check .`
+7. **Quality gate before handing back:** `uv run pytest -q` (18 tests) and `uv run ruff check .`
    both pass; `uv run ruff format .` is applied (line length 100).
 
 ---
@@ -297,7 +516,7 @@ uv run pytest -q
 | `MISTRAL_PRICES` | Optional JSON, USD per million tokens by model prefix, e.g. `{"mistral-large": [2, 6]}`; the defaults are assumptions |
 | `CLICKHOUSE_HOST` (hostname only), `CLICKHOUSE_PASSWORD`, `CLICKHOUSE_PORT` (8443), `CLICKHOUSE_USER`, `CLICKHOUSE_DATABASE`, `CLICKHOUSE_SECURE` | ClickHouse Cloud; without a host the in-memory store is used |
 | `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_BASE_URL` | Langfuse project; without keys tracing is off |
-| `FLEXWINDOW_MODEL` | Timestral checkpoint used by GridFlex, default `mistralai/Timestral-28M` (cached locally) |
+| `FLEXWINDOW_MODEL` | Timestral checkpoint used by GridFlex, default `mistralai/Timestral-209M` (cached locally); `TIMESTRAL_DEVICE` = `cuda` or `cpu` (default: auto) |
 
 Without keys everything still runs offline: in-memory store, no tracing, and the app falls
 back to a form that uses the same forecast, scheduler, critic and approval gate.
@@ -313,7 +532,7 @@ Each workstream owns its files; touch another workstream's files only to fix a b
 | --- | --- | --- | --- | --- |
 | W1 | Connect and load | `aot/store.py`, `scripts/grid.py` (data, forecast-all) | Fill `.env`; `doctor --online`; `data --prices --to-clickhouse`; `forecast-all`; fix any SQL error (this SQL has never run on a real server) | `SELECT zone, count() FROM prices_hourly FINAL GROUP BY zone` shows 14 zones of about 8,100 rows; `forecasts` holds 14 new series; `SELECT * FROM forecast_accuracy` runs |
 | W2 | Live agents | `aot/agent.py` (prompts, tools) | Confirm `MISTRAL_MODEL` and `MISTRAL_SUB_MODEL` exist; run `scripts.grid ask` with the request in section 1; tune the prompt, not the contracts | Three proposals: training, evaluation starting after training, backup. Demo slot free, critic verdicts present, reply ≤ 8 lines with tool numbers. The trace in Langfuse shows the agent spans, tokens and cost |
-| W3 | Evaluation | `scripts/evals.py` | Run it; fix evaluator bugs; add scenarios if a failure mode appears | A `gridflex-agent` experiment on dataset `gridflex-scenarios` with scores for all 8 items; mean scores copied into section 9 |
+| W3 | Evaluation | `scripts/evals.py` | Run it; fix evaluator bugs; add scenarios if a failure mode appears | A `gridflex-agent` experiment on dataset `gridflex-scenarios` with scores for all 9 items; mean scores copied into section 9 |
 | W4 | App | `app/streamlit_app.py` | Run the demo request in the chat; check every panel; keep the plain look | The chat request ends in approval cards showing their checks; chart, options, Langfuse link and cost per run show; Live holdout tab shows scores after the 13:00 refresh |
 | W5 | Evidence | `aot/evaluation.py`, `ideas/experiments/` | After 13:00: `data --prices`, then `live_holdout.py score`; re-run `price-backtest`; optionally another zone (`--zone DE-LU --tag de`) | Holdout scores for 8 countries recorded in section 9; section 1 numbers match the latest artifacts |
 | W6 | Demo and submission | `README.md`, video | Follow section 8; record the video by 15:30 | Repo, video and Langfuse project link submitted before **16:00** |
@@ -325,7 +544,8 @@ Each workstream owns its files; touch another workstream's files only to fix a b
 
 1. **Problem (20 s).** Same compute, different hour, very different price; published prices
    stop at tomorrow night.
-2. **Live request (60 s).** Paste the request from section 1. Show the agent-team line: the
+2. **Live request (60 s).** Paste the request from section 1 (the GPUs run other work, so
+   the jobs are only reordered). Show the agent-team line: the
    orchestrator → forecast agent → scheduling agent → risk critic → drafter, for each job.
 3. **The numbers' origin (40 s).** The forecast id stored in ClickHouse; the published hours
    versus Timestral hours on the chart; one SQL query (`forecast_accuracy` or `prices_hourly`).
@@ -334,9 +554,35 @@ Each workstream owns its files; touch another workstream's files only to fix a b
 5. **Approve (20 s).** The audit log goes proposed → approved → executed; the sandbox queue.
 6. **Trust (40 s).** The Langfuse trace for that run: spans, latency, cost. The evaluation
    experiment's scores.
-7. **Evidence (40 s).** Backtest: −8.7% versus published prices only, on 41 unseen days. The
+7. **Evidence (40 s).** Backtest: −8.5% versus published prices only, on 41 unseen days. The
    live holdout: forecast at 11:01, before the auction, scored against its results.
 8. **Close (20 s).** The misses we measured, and "same compute, smarter timing".
+
+**Questions to expect, and our answers:**
+- *"Labs don't pause training; GPUs must stay busy."* Agreed: an idle GPU costs about ten
+  times the electricity we'd save, so GridFlex never idles hardware. It reorders the
+  flexible part of the queue while the GPUs keep working, fills capacity that would be idle
+  anyway (inference fleets at night), and decides what slows down when the grid asks.
+  For labs, the bottleneck is power: sites that can flex get grid connections faster, and
+  Google already has 1 GW of such contracts. Show the idle-cost field: set it, and the
+  critic stops a plan that waits.
+- *"Tomorrow's prices are published. Why forecast?"* Published prices stop at tomorrow
+  midnight. Jobs with several days of slack need the days after, and that is where the 8.5%
+  comes from. With a 40-hour window, published prices already get 92% of the saving, and we
+  say so.
+- *"Why an LLM, when an optimizer would do?"* The optimizer does the arithmetic. The agents
+  turn messy requests into constraints (job order, demo slots, no interruption, idle
+  hardware, carbon preference), ask when facts are missing, and stop when the plan is risky.
+  No number in a reply is computed by the model.
+- *"Is the backtest leak-free?"* Each decision sees only prices published before it (the
+  13:00 rule), every day is after Timestral's release, and a live forecast was issued before
+  today's auction. Tests guard the cut-off.
+- *"How wrong is the forecast?"* Its p10–p90 range covered 61% of outcomes, not 80%, and its
+  error beyond published prices is only somewhat better than a naive forecast's. Decisions still improve
+  because the planner needs the ranking of hours. The Safest option plans on p90 for that
+  reason.
+- *"Wholesale isn't what a site pays."* Correct: we report €/MWh on day-ahead prices; grid
+  fees, taxes and contracts are excluded.
 
 **Submission checklist (16:00 hard stop):** the repo with this README; a short demo video; the
 Langfuse project link. Do not commit `.env`, `data/`, `artifacts/` or the organizers' slides PDF
@@ -348,8 +594,9 @@ Langfuse project link. Do not commit `.env`, `data/`, `artifacts/` or the organi
 
 | Item | Result | Source |
 | --- | --- | --- |
-| Price backtest, France, 16 Oct – 30 Nov | −8.7% vs published only, −28.9% vs run now, better on 61% of days | `artifacts/gridflex-backtest.json` |
-| Forecast beyond published prices | MAE 57.5 vs 58.2 (same-as-yesterday); p10–p90 coverage 60% | same |
+| Price backtest, France, 16 Oct – 30 Nov, Timestral-209M | −8.5% vs published only, −28.7% vs run now, better on 61% of days | `artifacts/gridflex-backtest.json` |
+| Same backtest, Timestral-28M | −8.7% vs published only, −28.9% vs run now, better on 61% of days | `artifacts/gridflex-backtest-28m.json` |
+| Forecast beyond published prices (209M) | MAE 53.3 vs 58.2 (same-as-yesterday); p10–p90 coverage 61%. 28M: 57.5 and 60% | same |
 | Spring robustness check | Timestral plan −20.3 €/MWh vs +9.1 for published only; better on 93% of days | `artifacts/gridflex-backtest-spring.json` |
 | Carbon backtest (FlexWindow origin) | −23.8% carbon intensity vs run now, 47 days | `artifacts/flexwindow-backtest.json` |
 | Live holdout, 8 countries | *to fill after 13:00* | `artifacts/holdout/` |
@@ -373,6 +620,8 @@ CLI and tests; the research in `ideas/`, including the price check.
 - the multi-agent design: orchestrator, forecast agent, scheduling agent, energy analyst, risk
   critic and drafter, each traced, with cost per run
 - several jobs with an order between them, and blocked periods
+- the idle-hardware cost: net cost per option, and a critic that stops plans whose waiting
+  costs more than it saves
 - the price backtest in the product, and the spring robustness check
 - ClickHouse: `prices_hourly`, a `series` column on forecasts, the `forecast_accuracy` view,
   and `forecast-all`
