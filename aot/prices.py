@@ -82,7 +82,7 @@ def download(zones=ZONES, since: str = "2026-08-01", pause: float = 3.0) -> pd.D
 
 def load() -> pd.DataFrame:
     if not CACHE.exists():
-        raise FileNotFoundError("No cached prices: run `scripts.grid prices --download`")
+        raise FileNotFoundError("No cached prices: run `scripts.grid data --prices`")
     frame = pd.read_parquet(CACHE)
     frame["ts"] = pd.to_datetime(frame["ts"], utc=True)
     return frame

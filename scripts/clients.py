@@ -30,6 +30,10 @@ def clickhouse_client():
         secure=os.getenv("CLICKHOUSE_SECURE", "true").lower() == "true",
         connect_timeout=10,
         send_receive_timeout=15,
+        # The Streamlit app shares one client across reruns and browser sessions; a session
+        # id would make overlapping queries fail with "concurrent queries within the same
+        # session". Nothing here relies on session state (temporary tables or SET).
+        autogenerate_session_id=False,
     )
 
 

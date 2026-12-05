@@ -10,7 +10,7 @@ import pandas as pd
 
 from aot import TIMEZONE
 
-DEFAULT_MODEL = "mistralai/Timestral-28M"
+DEFAULT_MODEL = "mistralai/Timestral-209M"
 CONTEXT_HOURS = 28 * 24
 
 
@@ -73,6 +73,7 @@ class TimestralModel:
         self.model_id = model_id or os.getenv("FLEXWINDOW_MODEL", DEFAULT_MODEL)
         self.local_files_only = local_files_only
         self.threads = threads
+        self.device = os.getenv("TIMESTRAL_DEVICE", "")  # "", "cuda" or "cpu"; "" = auto
         self._model = None
 
     def _load(self):
@@ -80,9 +81,11 @@ class TimestralModel:
             import torch
             from timestral import TimestralForecaster
 
+            if not self.device:
+                self.device = "cuda" if torch.cuda.is_available() else "cpu"
             torch.set_num_threads(min(self.threads, os.cpu_count() or 1))
             self._model = TimestralForecaster.from_pretrained(
-                self.model_id, device="cpu", local_files_only=self.local_files_only
+                self.model_id, device=self.device, local_files_only=self.local_files_only
             )
         return self._model
 
@@ -109,7 +112,10 @@ class TimestralModel:
             values = values[None]
             covariates = ["local_hour", "local_day_of_week"]
         result = self._load().forecast(values, prediction_length=horizon, **kwargs)
-        cube = np.asarray(result.quantiles)[0, 0]  # (H, Q)
+        quantiles = result.quantiles
+        if hasattr(quantiles, "detach"):  # torch tensor, possibly on the GPU
+            quantiles = quantiles.detach().cpu().numpy()
+        cube = np.asarray(quantiles)[0, 0]  # (H, Q)
         frame = pd.DataFrame(cube, index=index, columns=list(result.quantile_levels))
         return ForecastResult(
             quantiles=frame,
