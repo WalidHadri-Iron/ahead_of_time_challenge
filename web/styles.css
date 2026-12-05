@@ -210,3 +210,8 @@ table.options{width:100%;border-collapse:collapse;font-size:13px}
   .grid3{grid-template-columns:minmax(0,1fr) minmax(0,1.6fr)}
   .col-right{grid-column:1/-1}
 }
+
+/* nav: pending approvals badge */
+.tab-badge{display:inline-grid;place-items:center;min-width:18px;height:18px;padding:0 5px;margin-left:6px;border-radius:9px;
+  background:var(--primary);color:var(--on-primary);font:600 11px/1 var(--font-sans);font-variant-numeric:tabular-nums}
+.tab-badge[hidden]{display:none}

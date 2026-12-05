@@ -13,13 +13,14 @@
 <link rel="stylesheet" href="tokens.css">
 <link rel="stylesheet" href="styles.css">
 <link rel="stylesheet" href="pages.css">
+<link rel="stylesheet" href="approval.css">
 </head>
 <body>
 <header class="nav">
   <a class="brand" href="#schedule"><span class="brand-mark"><i data-lucide="zap"></i></span>GridFlex</a>
   <nav class="tabs" aria-label="Pages">
     <a href="#schedule" data-page="schedule">Schedule</a>
-    <a href="#review" data-page="review">Review</a>
+    <a href="#review" data-page="review">Review<span class="tab-badge" id="review-badge" hidden></span></a>
     <a href="#evidence" data-page="evidence">Evidence</a>
     <a href="#zones" data-page="zones">Zones</a>
   </nav>
@@ -136,6 +137,7 @@
 <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"></script>
 <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
 <script src="app.js"></script>
+<script src="approval.js"></script>
 <script src="pages.js"></script>
 </body>
 </html>

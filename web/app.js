@@ -14,6 +14,8 @@
      GF.css(name)            resolved value of a CSS variable, e.g. GF.css('--forecast')
      GF.onThemeChange(cb)    cb() runs after the theme switches (re-render charts)
      GF.toast(msg)           short notice at the bottom of the screen
+     GF.openApproval(p, {onDone})  approval dialog (approval.js)
+     GF.refreshBadge()       re-count pending proposals for the Review tab badge
 */
 (() => {
   'use strict';
@@ -87,7 +89,8 @@
     toastTimer = setTimeout(() => { t.hidden = true; }, 3200);
   }
   const reviewer = () => ($('#reviewer').value || '').trim();
-  window.GF = {api, reviewer, fmt, jobColor, css, onThemeChange: cb => themeCbs.push(cb), toast, esc};
+  const GF = {api, reviewer, fmt, jobColor, css, onThemeChange: cb => themeCbs.push(cb), toast, esc};
+  window.GF = GF;
   const icons = () => { if (window.lucide) window.lucide.createIcons(); };
 
   // ---------- state ----------
@@ -514,6 +517,24 @@
       },
     });
 
+    // Each job's deadline as a flag in its own lane, so the dashed lines above can be told apart.
+    if (hasLanes) series.push({
+      type: 'custom', name: 'Deadline', xAxisIndex: 1, yAxisIndex: 1, z: 5, silent: true,
+      data: deadlines.filter(d => isNum(d.t)).map(d => ({value: [d.t, d.i], name: d.name})),
+      encode: {x: 0, y: 1},
+      renderItem: (params, a) => {
+        const pt = a.coord([a.value(0), a.value(1)]);
+        const cs = params.coordSys;
+        if (pt[0] < cs.x - 1 || pt[0] > cs.x + cs.width + 1) return null;
+        const h = a.size([0, 1])[1] * 0.78;
+        const top = pt[1] - h / 2;
+        return {type: 'group', children: [
+          {type: 'line', shape: {x1: pt[0], y1: top, x2: pt[0], y2: pt[1] + h / 2}, style: {stroke: cDl, lineWidth: 2}},
+          {type: 'polygon', shape: {points: [[pt[0], top], [pt[0] + 8, top + 4], [pt[0], top + 8]]}, style: {fill: cDl}},
+        ]};
+      },
+    });
+
     const range = S.range;
     const zoomStart = range === 'all' ? Date.parse(rows[0].t) : nowT - 6 * HOUR;
     const zoomEnd = range === 'all' ? lastT : Math.min(lastT, nowT + Number(range) * HOUR);
@@ -569,7 +590,7 @@
     ];
     if (actual.length) legend.push([`<i class="dash" style="border-color:${ink};border-top-style:dotted"></i>actual (replay)`]);
     if (blackouts.length) legend.push([`<i class="area" style="background:${cBlk}"></i>blocked`]);
-    if (deadlines.length) legend.push([`<i class="dash" style="border-color:${cDl}"></i>deadline`]);
+    if (deadlines.length) legend.push([`<i class="dash" style="border-color:${cDl}"></i>deadline (flag in each job's row)`]);
     jobs.forEach((j, i) => legend.push([`<i class="area" style="background:${jobColor(j.color ?? i)}"></i>${esc(j.name)}`]));
     $('#legend').innerHTML = legend.map(l => `<span>${l[0]}</span>`).join('');
   }
@@ -658,27 +679,34 @@
         ${r.critique || r.question ? `<p class="critique">${esc(r.critique || r.question)}</p>` : ''}
         ${p.job_spec ? `<details class="spec"><summary>Drafted scheduler command</summary><pre>${esc(p.job_spec)}</pre></details>` : ''}
         <div class="prop-actions">
-          <button class="btn small ok" data-act="approve" ${pending && who ? '' : 'disabled'}><i data-lucide="check"></i>Approve</button>
-          <button class="btn small danger" data-act="reject" ${pending && who ? '' : 'disabled'}>Reject</button>
-          <span class="hint">${pending ? (who ? `as ${esc(who)}` : 'Enter a reviewer name to decide') : `ID ${esc(p.proposal_id)}`}</span>
+          ${pending ? '<button class="btn small primary" data-act="open"><i data-lucide="shield-check"></i>Review and approve</button>'
+            : '<button class="btn small" data-act="open">Details</button>'}
+          <span class="hint">${pending ? 'Nothing runs until you approve' : `ID ${esc(p.proposal_id)}`}</span>
         </div>
       </div>`;
     }).join('');
-    $$('#proposals [data-act]').forEach(b => b.addEventListener('click', () => decide(b.closest('.prop').dataset.id, b.dataset.act)));
+    $$('#proposals [data-act]').forEach(b => b.addEventListener('click', () => openProposal(b.closest('.prop').dataset.id)));
     icons();
   }
-  async function decide(id, act) {
-    const who = reviewer();
-    if (!who) { toast('Enter a reviewer name first'); $('#reviewer').focus(); return; }
-    if (act === 'approve' && !confirm(`Approve ${id} as ${who}? It will be written to the sandbox job queue.`)) return;
-    try {
-      const res = await api(`/api/proposals/${encodeURIComponent(id)}/${act}`, {body: {reviewer: who, note: ''}});
-      toast(`${id}: ${res.status}`);
-    } catch (e) {
-      toast(`${act} refused: ${e.message}`);
-    }
-    await refreshSession();
+  function openProposal(id) {
+    const p = ((S.state && S.state.proposals) || []).find(x => x.proposal_id === id);
+    if (!p || !GF.openApproval) return;
+    GF.openApproval(p, {onDone: async () => { await refreshSession(); refreshBadge(); }});
   }
+
+  // ---------- nav: pending approvals ----------
+  async function refreshBadge() {
+    try {
+      const rows = await api('/api/proposals');
+      const now = Date.now();
+      const n = rows.filter(r => r.status === 'proposed' && !(r.start && Date.parse(r.start) <= now)).length;
+      const badge = $('#review-badge');
+      badge.textContent = String(n);
+      badge.hidden = n === 0;
+      badge.title = `${n} proposal${n === 1 ? '' : 's'} waiting for approval`;
+    } catch (_) { /* badge stays as it was */ }
+  }
+  GF.refreshBadge = refreshBadge;
 
   // ---------- bottom: agent timeline ----------
   function renderTimeline() {
@@ -704,6 +732,7 @@
     renderOptions();
     renderProposals();
     renderTimeline();
+    refreshBadge();
   }
 
   // ---------- boot ----------

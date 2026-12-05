@@ -98,29 +98,33 @@
       el.innerHTML = unavailable('Review', error.message);
       return;
     }
-    const pending = proposals.filter(p => p.status === 'proposed');
-    const hasGlobalReviewer = window.GF && typeof window.GF.reviewer === 'function';
+    const now = Date.now();
+    const startPassed = p => p.status === 'proposed' && p.start && Date.parse(p.start) <= now;
+    const pending = proposals.filter(p => p.status === 'proposed' && !startPassed(p));
+    const stale = proposals.filter(startPassed);
+    const byId = Object.fromEntries(proposals.map(p => [p.proposal_id, p]));
     el.innerHTML = `
       <div class="pg-head">
-        <div><h2>Review</h2><p class="pg-sub">Nothing runs until a named person approves it. Approval is checked by the server, once, and refused if the first hour has started.</p></div>
-        ${hasGlobalReviewer ? '' : `<label class="pg-field">Reviewer<input id="pg-reviewer" value="${esc(storedReviewer())}" placeholder="Your name"></label>`}
+        <div><h2>Review</h2><p class="pg-sub">Nothing runs until a named person approves it. The server checks every approval once, and refuses it if the job order or the start time no longer holds.</p></div>
       </div>
       <div class="pg-review">
         <div class="pg-col">
           <section class="pg-card">
             <h3>Waiting for approval <span class="pg-count">${pending.length}</span></h3>
-            ${pending.length ? pending.map(pendingCard).join('') : '<p class="pg-empty">Nothing waiting for review.</p>'}
+            ${pending.length ? `<div class="pg-queue">${pending.map(pendingRow).join('')}</div>`
+              : '<p class="pg-empty">Nothing waiting. Plan a job on the Schedule page; its proposal appears here.</p>'}
+            ${stale.length ? `<p class="pg-stale">${stale.length} older proposal${stale.length === 1 ? '' : 's'} can no longer be approved because ${stale.length === 1 ? 'its' : 'their'} first hour has passed. Ask the agent for a fresh plan.</p>` : ''}
           </section>
           <section class="pg-card">
-            <h3>All proposals</h3>
+            <h3>All proposals <span class="pg-count">${proposals.length}</span></h3>
             ${proposals.length ? `<div class="pg-scroll"><table class="pg-table">
               <thead><tr><th>Created</th><th>Job</th><th>Option</th><th>When (Paris)</th><th class="r">Expected</th><th class="r">Run now</th><th>Status</th></tr></thead>
-              <tbody>${proposals.map(p => `<tr class="pg-row" data-id="${esc(p.proposal_id)}" tabindex="0">
+              <tbody>${proposals.map(p => `<tr class="pg-row" data-id="${esc(p.proposal_id)}" tabindex="0" title="Show the audit trail">
                 <td class="num">${esc(fmtTime(p.created_at))}</td><td><b>${esc(p.job)}</b></td>
                 <td>${esc(p.option)}</td><td class="pg-when">${esc(p.when || '—')}</td>
                 <td class="num r">${totalText(p.expected_total, p.unit)}</td>
                 <td class="num r">${totalText(p.run_now_total, p.unit)}</td>
-                <td>${chip(p.status)}</td></tr>`).join('')}</tbody></table></div>`
+                <td>${startPassed(p) ? '<span class="pg-chip pg-expired">Start passed</span>' : chip(p.status)}</td></tr>`).join('')}</tbody></table></div>`
               : '<p class="pg-empty">No proposals yet. Plan a job on the Schedule page.</p>'}
           </section>
         </div>
@@ -128,58 +132,45 @@
           <h3>Audit trail</h3><p class="pg-empty">Select a proposal to see every event: proposed, approved, executed, rejected, expired or superseded.</p>
         </aside>
       </div>`;
-    const reviewerInput = el.querySelector('#pg-reviewer');
-    if (reviewerInput) reviewerInput.addEventListener('change', () => {
-      try { localStorage.setItem('gf-reviewer', reviewerInput.value.trim()); } catch (_) { /* ignore */ }
-    });
     el.querySelectorAll('.pg-row').forEach(row => {
       const open = () => showAudit(el, row.dataset.id, row);
       row.addEventListener('click', open);
       row.addEventListener('keydown', event => { if (event.key === 'Enter') open(); });
     });
-    el.querySelectorAll('[data-decide]').forEach(button => button.addEventListener('click', async () => {
-      const id = button.dataset.id;
-      const card = button.closest('.pg-pending');
-      const out = card.querySelector('.pg-msg');
-      const name = reviewer();
-      if (!name) { out.textContent = 'Enter a reviewer name first.'; out.className = 'pg-msg pg-bad'; return; }
-      card.querySelectorAll('button').forEach(b => { b.disabled = true; });
-      try {
-        const note = card.querySelector('input.pg-note').value.trim();
-        const result = await request(`/api/proposals/${encodeURIComponent(id)}/${button.dataset.decide}`,
-          {method: 'POST', body: {reviewer: name, note}});
-        out.textContent = `Done: ${result.status}.`;
-        out.className = 'pg-msg pg-good';
-        setTimeout(() => renderReview(el), 600);
-      } catch (error) {
-        out.textContent = error.message;
-        out.className = 'pg-msg pg-bad';
-        card.querySelectorAll('button').forEach(b => { b.disabled = false; });
-      }
+    el.querySelectorAll('[data-open]').forEach(button => button.addEventListener('click', () => {
+      const p = byId[button.dataset.open];
+      if (!p || !window.GF || !window.GF.openApproval) return;
+      window.GF.openApproval(p, {onDone: result => {
+        if (window.GF.refreshBadge) window.GF.refreshBadge();
+        if (result) renderReview(el).then(() => {
+          const row = el.querySelector(`.pg-row[data-id="${CSS.escape(p.proposal_id)}"]`);
+          if (row) showAudit(el, p.proposal_id, row);
+        });
+      }});
     }));
+    if (window.GF && window.GF.refreshBadge) window.GF.refreshBadge();
   }
   function totalText(value, unit) {
     if (value === null || value === undefined) return '—';
     return unit === '€' || !unit ? eur(value) : `${num(value)} ${esc(unit)}`;
   }
-  function pendingCard(p) {
+  function pendingRow(p) {
     const saving = (p.run_now_total ?? null) !== null && (p.expected_total ?? null) !== null
       ? p.run_now_total - p.expected_total : null;
+    const color = window.GF && typeof window.GF.jobColor === 'function' ? window.GF.jobColor(Number.isFinite(p.color) ? p.color : 0) : 'var(--job-a)';
+    const verdict = p.review && p.review.verdict;
     return `<div class="pg-pending">
-      <div class="pg-pending-top"><b>${esc(p.job)}</b>${chip(p.status)}<span class="pg-option">${esc(p.option)}</span></div>
-      <div class="pg-pending-when">${esc(p.when || '—')}</div>
-      <div class="pg-figures">
-        <span>Expected <b class="num">${totalText(p.expected_total, p.unit)}</b></span>
-        <span>Run now <b class="num">${totalText(p.run_now_total, p.unit)}</b></span>
-        ${saving !== null ? `<span>Saving <b class="num ${saving >= 0 ? 'pg-good' : 'pg-bad'}">${totalText(saving, p.unit)}</b></span>` : ''}
+      <span class="pg-sw" style="background:${color}"></span>
+      <div class="pg-pending-main">
+        <div class="pg-pending-top"><b>${esc(p.job)}</b><span class="pg-option">${esc(p.option)}</span>
+          ${verdict === 'ok' ? '<span class="pg-chip pg-approved">Critic ok</span>' : verdict === 'ask_human' ? '<span class="pg-chip pg-superseded">Critic asked first</span>' : ''}</div>
+        <div class="pg-pending-when">${esc(p.when || '—')}</div>
       </div>
-      ${p.rationale ? `<p class="pg-rationale">${esc(p.rationale)}</p>` : ''}
-      <div class="pg-actions">
-        <input class="pg-note" placeholder="Note for the audit log (optional)">
-        <button class="pg-btn pg-primary" data-decide="approve" data-id="${esc(p.proposal_id)}">Approve</button>
-        <button class="pg-btn" data-decide="reject" data-id="${esc(p.proposal_id)}">Reject</button>
+      <div class="pg-pending-figs">
+        <span><em>Expected</em><b>${totalText(p.expected_total, p.unit)}</b></span>
+        <span><em>Saving</em><b class="${saving !== null && saving >= 0.5 ? 'pg-good' : ''}">${saving !== null ? totalText(saving, p.unit) : '—'}</b></span>
       </div>
-      <div class="pg-msg" aria-live="polite"></div>
+      <button class="pg-btn pg-primary" data-open="${esc(p.proposal_id)}">Review</button>
     </div>`;
   }
   async function showAudit(el, id, row) {
@@ -488,12 +479,24 @@
           <div class="pg-legend"><span><i class="pg-swatch"></i>published</span><span><i class="pg-swatch pg-faded"></i>forecast (Timestral p50)</span><span>€/MWh, one colour scale for every zone</span></div>
           <div class="pg-chart" id="pg-heat" style="height:${Math.max(360, zones.length * 28 + 90)}px"></div></section>
         <section class="pg-card"><h3>Cheapest 4-hour window per zone</h3>
-          <p class="pg-sub">Average price over the best consecutive 4 hours in the next 48.</p>
-          <ol class="pg-rank">${windows.map((w, k) => `<li><span class="pg-rank-n num">${k + 1}</span>
+          <p class="pg-sub">Average price over the best consecutive 4 hours in the next 48. Click a zone to plan there.</p>
+          <ol class="pg-rank">${windows.map((w, k) => `<li class="pg-rank-go" data-zone="${esc(w.zone)}" tabindex="0" title="Plan in ${esc(w.zone)}"><span class="pg-rank-n num">${k + 1}</span>
             <div><b>${esc(w.zone)}</b><div class="pg-sub">${esc(fmtHour(w.start))}–${esc(fmtHour(w.end).split(' ').pop())}</div></div>
             <div class="r"><b class="num">${num(w.avg)}</b><div class="pg-sub">€/MWh · ${esc(w.kind)}</div></div></li>`).join('')}</ol></section>
       </div>`;
     drawHeat(el.querySelector('#pg-heat'), zones, times);
+    el.querySelectorAll('.pg-rank-go').forEach(li => {
+      const go = () => {
+        const select = document.getElementById('zone');
+        if (select && [...select.options].some(o => o.value === li.dataset.zone)) {
+          select.value = li.dataset.zone;
+          select.dispatchEvent(new Event('change'));
+        }
+        location.hash = '#schedule';
+      };
+      li.addEventListener('click', go);
+      li.addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
+    });
   }
   function cheapestWindow(zone, hours) {
     const rows = zone.rows;

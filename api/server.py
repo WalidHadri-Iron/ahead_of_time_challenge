@@ -291,53 +291,61 @@ def steps_from(s: dict, tool_log: list[dict]) -> list[dict]:
     return steps
 
 
+def proposal_detail(s: dict, p) -> dict:
+    """One drafted proposal of a session, with the critic's checks and the scheduler command."""
+    plan = p.plan
+    energy = plan.power_kw * len(plan.slots) / 1000
+    review = s["reviews"].get((p.job.name, p.chosen)) or {}
+    meta = s["meta"].get(p.job.name, {})
+    return {
+        "proposal_id": p.proposal_id,
+        "after": meta.get("after"),
+        "deadline": p.job.deadline,
+        "power_kw": plan.power_kw,
+        "energy_mwh": round(energy, 3),
+        "job": p.job.name,
+        "color": s["colors"].get(p.job.name, 0),
+        "option": p.chosen,
+        "chunks": [[a, b] for a, b in plan.chunks()],
+        "when": plan.describe(),
+        "expected_eur": round1(plan.expected_total),
+        "p90_eur": round1(plan.cautious_intensity * energy)
+        if plan.cautious_intensity is not None
+        else None,
+        "run_now_eur": round1(p.run_now_total),
+        "saving_eur": round1(p.run_now_total - plan.expected_total),
+        "net_eur": plan.extra.get("net €"),
+        "status": STORE.status(p.proposal_id),
+        "rationale": p.rationale,
+        "job_spec": job_spec(p.job, plan),
+        "review": {
+            k: review.get(k)
+            for k in (
+                "verdict",
+                "concerns",
+                "question",
+                "critique",
+                "note",
+                "deadline_respected",
+                "blackouts_respected",
+                "dependency_respected",
+                "idle_hardware_eur",
+                "power_saving_vs_run_now_eur",
+                "relative_spread",
+                "share_of_hours_forecast",
+                "p10_p90_eur_mwh",
+            )
+        },
+    }
+
+
 def state(s: dict, extra: dict | None = None) -> dict:
     tb = s["toolbox"]
     proposals, jobs = [], []
     chosen = {}
     for p in tb.proposals:
         chosen[p.job.name] = p.chosen
-        plan = p.plan
-        energy = plan.power_kw * len(plan.slots) / 1000
-        review = s["reviews"].get((p.job.name, p.chosen)) or {}
-        proposals.append(
-            {
-                "proposal_id": p.proposal_id,
-                "job": p.job.name,
-                "color": s["colors"].get(p.job.name, 0),
-                "option": p.chosen,
-                "chunks": [[a, b] for a, b in plan.chunks()],
-                "when": plan.describe(),
-                "expected_eur": round1(plan.expected_total),
-                "p90_eur": round1(plan.cautious_intensity * energy)
-                if plan.cautious_intensity is not None
-                else None,
-                "run_now_eur": round1(p.run_now_total),
-                "saving_eur": round1(p.run_now_total - plan.expected_total),
-                "net_eur": plan.extra.get("net €"),
-                "status": STORE.status(p.proposal_id),
-                "rationale": p.rationale,
-                "job_spec": job_spec(p.job, plan),
-                "review": {
-                    k: review.get(k)
-                    for k in (
-                        "verdict",
-                        "concerns",
-                        "question",
-                        "critique",
-                        "note",
-                        "deadline_respected",
-                        "blackouts_respected",
-                        "dependency_respected",
-                        "idle_hardware_eur",
-                        "power_saving_vs_run_now_eur",
-                        "relative_spread",
-                        "share_of_hours_forecast",
-                        "p10_p90_eur_mwh",
-                    )
-                },
-            }
-        )
+        proposals.append(proposal_detail(s, p))
     named = {p.job.name: p.job for p in tb.proposals}
     if tb.job is not None:
         named.setdefault(tb.job.name, tb.job)
@@ -574,6 +582,15 @@ def session_route(request: Request) -> Response:
 
 def proposals_route(request: Request) -> Response:
     frame = STORE.list_proposals()
+    live = {}
+    for sess in list(SESSIONS.values()):  # a plan running in another thread may add sessions
+        for p in list(sess["toolbox"].proposals):
+            try:
+                detail = proposal_detail(sess, p)
+            except (KeyError, RuntimeError):
+                continue
+            keys = ("color", "p90_eur", "saving_eur", "job_spec", "review", "after", "energy_mwh")
+            live[p.proposal_id] = {k: detail[k] for k in keys}
     rows = []
     for rec in frame.to_dict(orient="records") if len(frame) else []:
         full = STORE.get_proposal(rec["proposal_id"]) or {}
@@ -595,8 +612,13 @@ def proposals_route(request: Request) -> Response:
                 "status": rec.get("status"),
                 "rationale": rec.get("rationale"),
                 "trace_id": rec.get("trace_id"),
+                "chunks": runs,
+                "start": runs[0][0] if runs else None,
+                "deadline": job.get("deadline"),
+                "power_kw": job.get("power_kw"),
             }
         )
+        rows[-1].update(live.get(rec["proposal_id"], {}))
     return ok(rows)
 
 
