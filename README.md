@@ -7,6 +7,11 @@ its constraints, without ever leaving GPUs idle to save power, and asks a person
 the plan. Built at "Ahead of Time", the Mistral × ClickHouse hackathon in
 Paris on 5 December 2026, for the plant-room track (Track 3: "shift load").
 
+**Demo video (3:13):** [`demo/gridflex-demo.mp4`](demo/gridflex-demo.mp4), with narration, and
+[`demo/gridflex-demo-no-audio.mp4`](demo/gridflex-demo-no-audio.mp4), the same picture without
+sound. The footage, numbers and Langfuse trace in it come from one real run of the dashboard.
+**Langfuse project:** https://cloud.langfuse.com/project/cmxa9ivmi01i8ad0ijwh3qpgc
+
 This README is the build guide for everyone working on the repo, people and coding agents.
 Read sections 1–5 before changing code, and pick a workstream in section 7.
 
@@ -577,7 +582,7 @@ Each workstream owns its files; touch another workstream's files only to fix a b
 | W3 | Evaluation | **Done** (10 scenarios, section 9) | `scripts/evals.py` | Run it; fix evaluator bugs; add scenarios if a failure mode appears | A `gridflex-agent` experiment on dataset `gridflex-scenarios` with scores for all 9 items; mean scores copied into section 9 |
 | W4 | App | **Done** | `app/streamlit_app.py` | Run the demo request in the chat; check every panel; keep the plain look | The chat request ends in approval cards showing their checks; chart, options, Langfuse link and cost per run show; Live holdout tab shows scores after the 13:00 refresh |
 | W5 | Evidence | **Done**: backtests and holdout (7 of 8 countries; IT-North not yet published) | `aot/evaluation.py`, `ideas/experiments/` | After 13:00: `data --prices`, then `live_holdout.py score`; re-run `price-backtest`; optionally another zone (`--zone DE-LU --tag de`) | Holdout scores for 8 countries recorded in section 9; section 1 numbers match the latest artifacts |
-| W6 | Demo and submission | Pending | `README.md`, video | Follow section 8; record the video by 15:30 | Repo, video and Langfuse project link submitted before **16:00** |
+| W6 | Demo and submission | **Done**: [`demo/gridflex-demo.mp4`](demo/gridflex-demo.mp4) | `README.md`, video | Follow section 8; record the video by 15:30 | Repo, video and Langfuse project link submitted before **16:00** |
 | W7 | Optional: Timestral from SQL | Not started | new code behind a flag | Only if mentors provide the starter kit's SQL function: call it from the forecast agent and store results with their own `model` tag | Same tables, same tests pass |
 
 ---
@@ -636,8 +641,8 @@ Each workstream owns its files; touch another workstream's files only to fix a b
 - *"Do you beat a scheduler that waits and replans after each auction?"* Not measured: our
   baseline commits within the published prices. That comparison is the next experiment.
 
-**Submission checklist (16:00 hard stop):** the repo with this README; a short demo video; the
-Langfuse project link. The small result files in `artifacts/` (backtests, the holdout forecast,
+**Submission checklist (16:00 hard stop):** the repo with this README; a short demo video
+([`demo/gridflex-demo.mp4`](demo/gridflex-demo.mp4)); the Langfuse project link. The small result files in `artifacts/` (backtests, the holdout forecast,
 the evaluation runs) are committed so a fresh clone shows the Backtest and Live holdout tabs;
 `.env`, `data/` and the organizers' slides PDF stay gitignored.
 
