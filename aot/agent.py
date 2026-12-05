@@ -619,6 +619,25 @@ class Toolbox:
         self, option: str, rationale: str, user_confirmed_risk: bool = False
     ) -> dict:
         plan = self._plan(option)
+        # A follow-up turn sees only the chat text, so the model may try to re-draft a job it
+        # drafted earlier: refuse exact duplicates, and let a changed plan replace a pending one.
+        earlier = next((p for p in reversed(self.proposals) if p.job.name == self.job.name), None)
+        replaces = None
+        if earlier is not None:
+            status = self.store.status(earlier.proposal_id)
+            if earlier.plan.slots == plan.slots:
+                raise ValueError(
+                    f"{self.job.name!r} is already drafted on these hours as "
+                    f"{earlier.proposal_id} ({status}); do not draft it again. Continue with "
+                    "the next job, or reply to the user if every job is drafted."
+                )
+            if status in ("approved", "executed"):
+                raise ValueError(
+                    f"{self.job.name!r} was already approved as {earlier.proposal_id}; it "
+                    "cannot be re-planned in this conversation."
+                )
+            if status == "proposed":
+                replaces = earlier
         review = self.reviews.get(option)
         if review is None:
             raise ValueError(f"Call review_plan on {option!r} before drafting it")
@@ -636,6 +655,10 @@ class Toolbox:
                 trace_id=self.trace_id,
             )
             self.store.save_proposal(self.proposal)
+            if replaces is not None:
+                note = f"replaced by {self.proposal.proposal_id}"
+                self.store.add_event(replaces.proposal_id, "superseded", "agent", note)
+                self.proposals.remove(replaces)
             self.proposals.append(self.proposal)
             self.drafted[self.job.name] = plan
             self.job_spec = job_spec(self.job, plan)
@@ -646,10 +669,47 @@ class Toolbox:
                 "job_spec": self.job_spec,
                 "critic_verdict": review["verdict"],
             }
+            if replaces is not None:
+                result["replaces"] = replaces.proposal_id
             span.update(output=result)
         return result
 
     submit_proposal = draft_proposal  # older name, kept for the app and scripts
+
+    def session_note(self) -> str:
+        """What earlier turns left in this toolbox, for the next turn's system prompt: the
+        conversation sent to the model holds message text only, not tool results."""
+        drafted = [
+            f"- {p.job.name}: {p.proposal_id}, option {p.chosen}, {p.plan.describe()}"
+            for p in self.proposals
+        ]
+        pending = None
+        if self.job is not None and self.job.name not in self.drafted:
+            flagged = [o for o, r in self.reviews.items() if r.get("verdict") == "ask_human"]
+            if flagged:
+                pending = flagged[-1]
+        if not drafted and pending is None:
+            return ""
+        lines = ["", "", "Session state from earlier turns (tool results, not the user's words):"]
+        if drafted:
+            lines.append(
+                "Already drafted and awaiting human approval. Do not plan or draft these again "
+                "unless the user asks to change one:"
+            )
+            lines += drafted
+        if pending is not None:
+            lines.append(
+                f'Waiting for the user: the critic flagged option "{pending}" for '
+                f"{self.job.name}. Its options and review are still loaded: if the user "
+                f'confirms, call draft_proposal(option="{pending}", user_confirmed_risk=true) '
+                "directly, then plan the remaining jobs."
+            )
+        if self.forecast is not None:
+            lines.append(
+                f"A {self.zone} price forecast is loaded ({self.forecast_id or 'published prices'})"
+                "; call forecast_prices again only for another zone or a later deadline."
+            )
+        return "\n".join(lines)
 
     def _plan(self, option: str) -> Plan:
         if not self.plans or self.job is None:
@@ -749,11 +809,14 @@ def run_agent(
     tracer = toolbox.tracer
     zone = toolbox.zone
     published = toolbox.store.price_series(zone, published_by=toolbox.as_of).last_valid_index()
-    system = ORCHESTRATOR_PROMPT.format(
-        now=toolbox.as_of.tz_convert(TIMEZONE).strftime("%A %d %B %Y %H:%M"),
-        published=_paris(published) if published is not None else "unknown",
-        zone=zone,
-        zones=", ".join(toolbox.store.zones()),
+    system = (
+        ORCHESTRATOR_PROMPT.format(
+            now=toolbox.as_of.tz_convert(TIMEZONE).strftime("%A %d %B %Y %H:%M"),
+            published=_paris(published) if published is not None else "unknown",
+            zone=zone,
+            zones=", ".join(toolbox.store.zones()),
+        )
+        + toolbox.session_note()
     )
     messages = [{"role": "system", "content": system}, *conversation]
     cost_before = toolbox.cost_usd

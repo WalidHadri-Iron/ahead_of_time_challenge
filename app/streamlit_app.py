@@ -124,8 +124,17 @@ st.caption(
 
 
 def toolbox_for_session() -> Toolbox:
+    """One toolbox per conversation, so a follow-up turn sees what earlier turns drafted. In
+    Live mode the decision hour moves on; a conversation that crosses the hour keeps its
+    toolbox (up to an hour behind) instead of starting over and re-planning."""
     tb = state.toolbox
-    if tb is None or tb.as_of != as_of or tb.zone != zone:
+    crossed_hour = (
+        tb is not None
+        and mode == "Live"
+        and bool(state.chat)
+        and pd.Timedelta(0) < as_of - tb.as_of <= pd.Timedelta(hours=1)
+    )
+    if tb is None or tb.zone != zone or (tb.as_of != as_of and not crossed_hour):
         tb = Toolbox(store=store, model=model, as_of=as_of, tracer=tracer, zone=zone)
         state.toolbox = tb
     return tb

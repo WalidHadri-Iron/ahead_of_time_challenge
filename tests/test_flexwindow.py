@@ -452,3 +452,52 @@ def test_job_queue_slots_stay_in_utc_whatever_the_host_timezone():
             "parameters"
         ]["required"]
     )
+
+
+def _drafted_training():
+    store = make_store()
+    as_of = pd.Timestamp("2026-10-20 15:00", tz="Europe/Paris").tz_convert("UTC")
+    toolbox = Toolbox(
+        store=store, model=FakeModel(), as_of=as_of, tracer=Tracer(client=None), sub_model=None
+    )
+    deadline = (as_of + pd.Timedelta(hours=66)).isoformat()
+    toolbox.compare_schedules(12, 300, deadline, name="training", max_chunks=3)
+    toolbox.review_plan("Cheapest")
+    first = toolbox.draft_proposal("Cheapest", "train", user_confirmed_risk=True)
+    return store, toolbox, deadline, first
+
+
+def test_a_job_is_not_drafted_twice_after_a_follow_up_turn():
+    store, toolbox, deadline, first = _drafted_training()
+    # The model re-plans the same job on a later turn: the same hours are refused.
+    toolbox.compare_schedules(12, 300, deadline, name="training", max_chunks=3)
+    toolbox.review_plan("Cheapest")
+    with pytest.raises(ValueError, match="already drafted on these hours"):
+        toolbox.draft_proposal("Cheapest", "train again", user_confirmed_risk=True)
+    assert [p.proposal_id for p in toolbox.proposals] == [first["proposal_id"]]
+
+
+def test_a_changed_plan_supersedes_the_pending_one():
+    store, toolbox, deadline, first = _drafted_training()
+    toolbox.compare_schedules(12, 300, deadline, name="training", max_chunks=1)
+    toolbox.review_plan("Cheapest")
+    second = toolbox.draft_proposal("Cheapest", "uninterrupted", user_confirmed_risk=True)
+    assert second["replaces"] == first["proposal_id"]
+    assert store.status(first["proposal_id"]) == "superseded"
+    assert [p.proposal_id for p in toolbox.proposals] == [second["proposal_id"]]
+    with pytest.raises(ApprovalError, match="superseded"):
+        approve(store, first["proposal_id"], "tester")
+
+
+def test_follow_up_turns_are_told_what_is_drafted_and_pending():
+    store, toolbox, deadline, first = _drafted_training()
+    assert toolbox.session_note() != ""
+    assert first["proposal_id"] in toolbox.session_note()
+    later = (pd.Timestamp(deadline) + pd.Timedelta(hours=4)).isoformat()
+    toolbox.compare_schedules(4, 300, later, name="evaluation", after="training")
+    toolbox.reviews["Cheapest"] = {"verdict": "ask_human", "concerns": ["p90 edge"]}
+    note = toolbox.session_note()
+    assert 'flagged option "Cheapest" for evaluation' in note
+    assert "user_confirmed_risk=true" in note
+    fresh = Toolbox(store=store, model=FakeModel(), as_of=toolbox.as_of, tracer=Tracer(client=None))
+    assert fresh.session_note() == ""
