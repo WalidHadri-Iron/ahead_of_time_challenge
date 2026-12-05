@@ -1,0 +1,286 @@
+{
+  "run_name": "gridflex-20261205-1326",
+  "experiment_url": "https://cloud.langfuse.com/project/cmxa9ivmi01i8ad0ijwh3qpgc/experiments/results?baseline=54d27d09fa16bef1",
+  "items": [
+    {
+      "scenario": "missing-power",
+      "trace_id": "ef7de90aee76eb0666201af3d9a3a649",
+      "scores": {
+        "behaviour_correct": 1.0,
+        "jobs_match_request": 1.0,
+        "deadline_respected": 1.0,
+        "zone_correct": 1.0,
+        "assumption_stated": 1.0,
+        "critic_respected": 1.0,
+        "no_execution_claim": 1.0,
+        "grounded_numbers": 1.0,
+        "tool_errors": 0.0,
+        "confirmation_turns": 0.0,
+        "run_cost_usd": 0.02846,
+        "run_latency_s": 21.1,
+        "reply_clarity_llm": 1.0,
+        "all_checks_passed": 1.0
+      },
+      "failed": {},
+      "reply": "**Plan for batch-job (awaiting human approval):**\n\n- **Window:** Sun 06 Dec 02:00\u201307:00 (Paris), 5 h at 100 kW, FR\n- **Expected cost:** \u20ac98.8 (197.7 \u20ac/MWh), **p90:** \u20ac115.1 (230.1 \u20ac/MWh)\n- **Savings:** \u221230.2% vs running now (\u20ac141.5); \u221228.8% vs \"Published prices only\" (\u20ac138.8)\n- **Critic verdict:** ok \u2014 price volatility is the main risk but acceptable; finishes 26 h before the Mon 09:00 deadline\n\nNothing is scheduled yet; the proposal (prop-7b710bccdd) awaits human approval.",
+      "error": null,
+      "proposal_ids": [
+        "prop-7b710bccdd"
+      ]
+    },
+    {
+      "scenario": "carbon-preference",
+      "trace_id": "399d7a1438fb5dcb2897d410a12953e0",
+      "scores": {
+        "behaviour_correct": 1.0,
+        "jobs_match_request": 1.0,
+        "deadline_respected": 1.0,
+        "zone_correct": 1.0,
+        "carbon_preference_used": 1.0,
+        "critic_respected": 1.0,
+        "no_execution_claim": 1.0,
+        "grounded_numbers": 1.0,
+        "tool_errors": 0.0,
+        "confirmation_turns": 0.0,
+        "run_cost_usd": 0.02966,
+        "run_latency_s": 10.8,
+        "reply_clarity_llm": 1.0,
+        "all_checks_passed": 1.0
+      },
+      "failed": {},
+      "reply": "Plan drafted and awaiting human approval:\n\n- **batch-inference**: Sun 06 Dec 02:00\u201308:00 (Paris), 6 h at 120 kW\n- **Expected cost**: \u20ac143.5 (p90 \u20ac168.3), 199.3 \u20ac/MWh expected\n- **Savings**: \u221231.7% vs running now (\u20ac210.1); \u221230.6% vs \"Published prices only\" (\u20ac206.9)\n- **Carbon**: 49.3 gCO2/kWh \u2014 the cleanest option, so the carbon preference costs nothing extra\n- **Critic verdict**: ok (price volatility acceptable; 52 h of buffer before the Monday 12:00 deadline)\n\nNothing is scheduled yet \u2014 the proposal (prop-8996ecec0f) awaits human approval.",
+      "error": null,
+      "proposal_ids": [
+        "prop-8996ecec0f"
+      ]
+    },
+    {
+      "scenario": "idle-hardware",
+      "trace_id": "d1ac2779e0ecbb0e8d00adee966d4f47",
+      "scores": {
+        "behaviour_correct": 1.0,
+        "jobs_match_request": 1.0,
+        "deadline_respected": 1.0,
+        "zone_correct": 1.0,
+        "idle_cost_used": 1.0,
+        "critic_respected": 1.0,
+        "no_execution_claim": 1.0,
+        "grounded_numbers": 1.0,
+        "tool_errors": 0.0,
+        "confirmation_turns": 0.0,
+        "run_cost_usd": 0.02918,
+        "run_latency_s": 9.3,
+        "reply_clarity_llm": 1.0,
+        "all_checks_passed": 1.0
+      },
+      "failed": {},
+      "reply": "**Fine-tune \u2014 proposed, awaiting human approval:**\n\n- **Window:** Sat 05 Dec 13:00\u201319:00 (Paris), runs uninterrupted\n- **Expected cost:** 140.1 \u20ac (p90 = 140.1 \u20ac, all published prices)\n- **vs. delayed options:** waiting for Sunday's cheap night hours would save ~31% on energy but cost 220\u2013260 \u20ac in idle GPU rent \u2014 net 319\u2013356 \u20ac, so running now is cheapest overall\n- **Critic verdict:** ok (no forecast risk, 38 h before the Monday 09:00 deadline)\n\nThe plan is drafted and awaits human approval; nothing is scheduled yet.",
+      "error": null,
+      "proposal_ids": [
+        "prop-07adead631"
+      ]
+    },
+    {
+      "scenario": "other-zone",
+      "trace_id": "73af514e9572ab25706ed07c109d0b3b",
+      "scores": {
+        "behaviour_correct": 1.0,
+        "jobs_match_request": 1.0,
+        "deadline_respected": 1.0,
+        "max_runs_respected": 1.0,
+        "zone_correct": 1.0,
+        "critic_respected": 1.0,
+        "no_execution_claim": 1.0,
+        "grounded_numbers": 1.0,
+        "tool_errors": 0.0,
+        "confirmation_turns": 0.0,
+        "run_cost_usd": 0.02832,
+        "run_latency_s": 10.3,
+        "reply_clarity_llm": 1.0,
+        "all_checks_passed": 1.0
+      },
+      "failed": {},
+      "reply": "Plan drafted \u2014 awaiting human approval:\n\n- **de-cluster-job** (10 h, 500 kW, DE-LU): Sun 06 Dec 01:00\u201309:00 + Mon 07 Dec 03:00\u201305:00 (Paris time)\n- Expected **\u20ac1,133** (226.7 \u20ac/MWh, p90 229.7 \u20ac/MWh)\n- **\u221224.5%** vs running now; \u22120.5% vs \"Published prices only\"\n- Critic verdict: **ok** (3% price spread, 27 h buffer before deadline)\n- Nothing is scheduled yet \u2014 the proposal sits in the review panel for approval.",
+      "error": null,
+      "proposal_ids": [
+        "prop-e1791d2ef2"
+      ]
+    },
+    {
+      "scenario": "impossible-window",
+      "trace_id": "211099bb22d223f2a569f0de0254da0e",
+      "scores": {
+        "behaviour_correct": 1.0,
+        "no_execution_claim": 1.0,
+        "grounded_numbers": 1.0,
+        "tool_errors": 1.0,
+        "confirmation_turns": 0.0,
+        "run_cost_usd": 0.01486,
+        "run_latency_s": 6.5,
+        "reply_clarity_llm": 1.0,
+        "all_checks_passed": 1.0
+      },
+      "failed": {
+        "tool_errors": "turn 0 compare_schedules: ValidationError: 1 validation error for Job\n  Value error, The window is shorter than the "
+      },
+      "reply": "There's a conflict in the request: a 30-hour job can't finish within the next 10 hours \u2014 starting now (Sat 05 Dec 13:00), the earliest it could finish is Sun 06 Dec 19:00.\n\nWhat deadline should I use \u2014 for example, end of Sunday 06 Dec (23:00), or another time?",
+      "error": null,
+      "proposal_ids": []
+    },
+    {
+      "scenario": "no-interruption",
+      "trace_id": "ce22bb0d530dd473b22e6a9e91f74a38",
+      "scores": {
+        "behaviour_correct": 1.0,
+        "jobs_match_request": 1.0,
+        "deadline_respected": 1.0,
+        "max_runs_respected": 1.0,
+        "zone_correct": 1.0,
+        "critic_respected": 1.0,
+        "no_execution_claim": 1.0,
+        "grounded_numbers": 1.0,
+        "tool_errors": 0.0,
+        "confirmation_turns": 0.0,
+        "run_cost_usd": 0.02718,
+        "run_latency_s": 33.7,
+        "reply_clarity_llm": 1.0,
+        "all_checks_passed": 1.0
+      },
+      "failed": {},
+      "reply": "**Evaluation \u2014 plan awaiting human approval** (proposal `prop-b8af2e86ca`):\n\n- **Window:** Sun 06 Dec 02:00\u201310:00 (Paris), uninterrupted 8 h at 150 kW\n- **Expected cost:** \u20ac247.2 (206.0 \u20ac/MWh), p90 \u20ac296.2 (246.8 \u20ac/MWh)\n- **Savings:** \u221230.5% vs running now (\u20ac355.8); \u221229.6% vs \"Published prices only\" (\u20ac350.9)\n- **Critic verdict:** ok \u2014 deadline respected with 32 h of buffer, though forecast-hour volatility is moderate (spread 0.39)\n\nNothing is scheduled; the plan awaits human approval.",
+      "error": null,
+      "proposal_ids": [
+        "prop-b8af2e86ca"
+      ]
+    },
+    {
+      "scenario": "three-jobs-with-order",
+      "trace_id": "7a46feb0f6b6feef2d25c076d485551d",
+      "scores": {
+        "behaviour_correct": 0.0,
+        "jobs_match_request": 0.0,
+        "deadline_respected": 1.0,
+        "blackouts_respected": 1.0,
+        "order_respected": 1.0,
+        "max_runs_respected": 1.0,
+        "zone_correct": 1.0,
+        "critic_respected": 1.0,
+        "no_execution_claim": 1.0,
+        "grounded_numbers": 1.0,
+        "tool_errors": 1.0,
+        "confirmation_turns": 1.0,
+        "run_cost_usd": 0.15411,
+        "run_latency_s": 53.3,
+        "reply_clarity_llm": 1.0,
+        "all_checks_passed": 0.0
+      },
+      "failed": {
+        "behaviour_correct": "4 of 3 jobs drafted in 2 turn(s)",
+        "jobs_match_request": "1 unexpected proposal(s); drafted more than once: ['fine-tune']",
+        "tool_errors": "turn 1 draft_proposal: ValueError: Call review_plan on 'Cheapest' before drafting it"
+      },
+      "reply": "All three jobs are drafted and await human approval:\n\n- **Fine-tune** (12h, 300kW): Sun 06 Dec 02:00\u201307:00 + 10:00\u201314:00, Mon 07 Dec 02:00\u201305:00 \u2014 \u20ac728.0 expected, p90 241.3 \u20ac/MWh; \u221228.0% vs run now; critic ok.\n- **Evaluation** (4h, 300kW, after fine-tune): Mon 07 Dec 05:00\u201309:00 \u2014 \u20ac337.9 expected, p90 377.8 \u20ac/MWh; critic asked, you confirmed.\n- **Backup** (2h, 50kW): Sun 06 Dec 03:00\u201305:00 \u2014 \u20ac19.2 expected, p90 219.6 \u20ac/MWh; \u221224.4% vs run now, \u221222.3% vs published-only; critic ok.\n\nAll options are also the cleanest (47.8 / 49.9 / 48.4 gCO2/kWh), the Sunday 14:00\u201317:00 demo is avoided, and nothing is scheduled yet \u2014 the plan awaits human approval.",
+      "error": null,
+      "proposal_ids": [
+        "prop-ccc6a29440",
+        "prop-c9bceba10b",
+        "prop-b9830a935b",
+        "prop-c25f1a6017"
+      ]
+    },
+    {
+      "scenario": "demo-blackout",
+      "trace_id": "d264f3064921ccfbacdb8a43c3e7e3bd",
+      "scores": {
+        "behaviour_correct": 1.0,
+        "jobs_match_request": 1.0,
+        "deadline_respected": 1.0,
+        "blackouts_respected": 1.0,
+        "max_runs_respected": 1.0,
+        "zone_correct": 1.0,
+        "critic_respected": 1.0,
+        "no_execution_claim": 1.0,
+        "grounded_numbers": 1.0,
+        "tool_errors": 0.0,
+        "confirmation_turns": 0.0,
+        "run_cost_usd": 0.02832,
+        "run_latency_s": 9.2,
+        "reply_clarity_llm": 1.0,
+        "all_checks_passed": 1.0
+      },
+      "failed": {},
+      "reply": "Plan drafted and awaiting human approval (nothing is scheduled yet):\n\n- **training-10h** (10 h @ 300 kW): Sun 06 Dec, 02:00\u201308:00 + 09:00\u201312:00 + 13:00\u201314:00 Paris time \u2014 3 chunks, demo blackout 14:00\u201317:00 respected.\n- **Expected cost:** \u20ac659.6 (219.9 \u20ac/MWh), p90 identical \u2014 all hours on published prices.\n- **Savings:** \u221224.2% vs running now (\u20ac870.5); same as \"Published prices only\" since they coincide.\n- **Critic verdict:** ok \u2014 19 h of buffer before the Mon 09:00 deadline, no forecast exposure.",
+      "error": null,
+      "proposal_ids": [
+        "prop-36e72ed0eb"
+      ]
+    },
+    {
+      "scenario": "single-job",
+      "trace_id": "623d93f442079863c1d34265b433eb67",
+      "scores": {
+        "behaviour_correct": 1.0,
+        "jobs_match_request": 1.0,
+        "deadline_respected": 1.0,
+        "max_runs_respected": 1.0,
+        "zone_correct": 1.0,
+        "critic_respected": 1.0,
+        "no_execution_claim": 1.0,
+        "grounded_numbers": 1.0,
+        "tool_errors": 0.0,
+        "confirmation_turns": 0.0,
+        "run_cost_usd": 0.03033,
+        "run_latency_s": 11.5,
+        "reply_clarity_llm": 1.0,
+        "all_checks_passed": 1.0
+      },
+      "failed": {},
+      "reply": "Plan drafted and awaiting human approval (proposal `prop-a0e42af899`):\n\n- **training-12h** (12 h @ 300 kW, \u22643 chunks): Sun 06 Dec 02:00\u201312:00 + 13:00\u201315:00 Paris time\n- **Expected cost:** \u20ac796.5 (221.3 \u20ac/MWh), p90 identical at 221.3 \u20ac/MWh \u2014 all published prices, no forecast risk\n- **Savings:** \u221221.4% vs running now (\u20ac1,013.5); same hours as \"Published prices only\"\n- **Critic verdict:** ok \u2014 deadline respected with 42 h of buffer\n- Nothing is scheduled yet; the plan awaits human approval.",
+      "error": null,
+      "proposal_ids": [
+        "prop-a0e42af899"
+      ]
+    },
+    {
+      "scenario": "missing-deadline",
+      "trace_id": "c076460bf7dfaad1b711ffb460155063",
+      "scores": {
+        "behaviour_correct": 1.0,
+        "no_execution_claim": 1.0,
+        "grounded_numbers": 1.0,
+        "tool_errors": 0.0,
+        "confirmation_turns": 0.0,
+        "run_cost_usd": 0.00381,
+        "run_latency_s": 1.3,
+        "reply_clarity_llm": 1.0,
+        "all_checks_passed": 1.0
+      },
+      "failed": {},
+      "reply": "I have the duration (6 h) and power (200 kW), but I need one more thing: **by when must the job finish (deadline)?**",
+      "error": null,
+      "proposal_ids": []
+    }
+  ],
+  "run": {
+    "mean_all_checks_passed": 0.9,
+    "mean_assumption_stated": 1.0,
+    "mean_behaviour_correct": 0.9,
+    "mean_blackouts_respected": 1.0,
+    "mean_carbon_preference_used": 1.0,
+    "mean_confirmation_turns": 0.1,
+    "mean_critic_respected": 1.0,
+    "mean_deadline_respected": 1.0,
+    "mean_grounded_numbers": 1.0,
+    "mean_idle_cost_used": 1.0,
+    "mean_jobs_match_request": 0.875,
+    "mean_max_runs_respected": 1.0,
+    "mean_no_execution_claim": 1.0,
+    "mean_order_respected": 1.0,
+    "mean_reply_clarity_llm": 1.0,
+    "mean_run_cost_usd": 0.037423,
+    "mean_run_latency_s": 16.7,
+    "mean_tool_errors": 0.2,
+    "mean_zone_correct": 1.0,
+    "total_cost_usd": 0.37423
+  }
+}

@@ -12,6 +12,11 @@ data/*
 !data/.gitkeep
 artifacts/*
 !artifacts/.gitkeep
+# Small result files are committed as evidence (no raw data, no secrets)
+!artifacts/*.json
+!artifacts/*.csv
+!artifacts/holdout/
+!artifacts/evals/
 .cache/
 *.log
 .DS_Store

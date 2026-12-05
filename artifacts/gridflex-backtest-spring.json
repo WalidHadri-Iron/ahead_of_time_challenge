@@ -1,0 +1,84 @@
+{
+  "question": "Does planning on Timestral beyond the published day-ahead prices lower the price a flexible job actually pays?",
+  "data": "Day-ahead prices (Energy-Charts: Bundesnetzagentur | SMARD.de, CC BY 4.0), hourly means",
+  "model": "mistralai/Timestral-28M",
+  "period": {
+    "start": "2026-04-01",
+    "end": "2026-05-31",
+    "decision_days": 61
+  },
+  "unseen_data_note": "All decision days fall after Timestral's public release on 2026-10-15; each forecast uses only prices published before the decision.",
+  "job": {
+    "duration_hours": 12,
+    "max_runs": 3,
+    "window_hours": 96,
+    "released_at_local_hour": 17
+  },
+  "policies": {
+    "run_now": {
+      "eur_mwh": 66.1,
+      "vs_run_now_pct": 0.0,
+      "vs_published_only_pct": 629.6,
+      "vs_published_only_eur_mwh": 57.0,
+      "oracle_saving_captured_pct": 0.0,
+      "eur_per_job_at_1mw": 793.0
+    },
+    "night_habit": {
+      "eur_mwh": 46.0,
+      "vs_run_now_pct": -30.5,
+      "vs_published_only_pct": 407.2,
+      "vs_published_only_eur_mwh": 36.9,
+      "oracle_saving_captured_pct": 20.9,
+      "eur_per_job_at_1mw": 551.0
+    },
+    "published_only": {
+      "eur_mwh": 9.1,
+      "vs_run_now_pct": -86.3,
+      "vs_published_only_pct": 0.0,
+      "vs_published_only_eur_mwh": 0.0,
+      "oracle_saving_captured_pct": 59.1,
+      "eur_per_job_at_1mw": 109.0
+    },
+    "published_plus_naive": {
+      "eur_mwh": -14.4,
+      "vs_run_now_pct": -121.8,
+      "vs_published_only_pct": -258.8,
+      "vs_published_only_eur_mwh": -23.4,
+      "oracle_saving_captured_pct": 83.3,
+      "eur_per_job_at_1mw": -173.0
+    },
+    "published_plus_timestral": {
+      "eur_mwh": -20.3,
+      "vs_run_now_pct": -130.7,
+      "vs_published_only_pct": -324.1,
+      "vs_published_only_eur_mwh": -29.4,
+      "oracle_saving_captured_pct": 89.5,
+      "eur_per_job_at_1mw": -244.0
+    },
+    "oracle": {
+      "eur_mwh": -30.5,
+      "vs_run_now_pct": -146.1,
+      "vs_published_only_pct": -436.5,
+      "vs_published_only_eur_mwh": -39.5,
+      "oracle_saving_captured_pct": 100.0,
+      "eur_per_job_at_1mw": -366.0
+    }
+  },
+  "timestral_vs_published_only": {
+    "better_days_pct": 93.4,
+    "worse_days_pct": 6.6
+  },
+  "forecast_tail": {
+    "timestral_mae": 29.9,
+    "seasonal_naive_mae": 36.1,
+    "p10_p90_coverage": 0.763
+  },
+  "deadline_violations": 0,
+  "runtime_seconds": 5.8,
+  "limitations": [
+    "Wholesale day-ahead prices, not a site's full tariff (grid fees, taxes, contracts).",
+    "One standard job shape; decision days overlap, so they are not independent.",
+    "Autumn 2026 is a period of unusually high and volatile prices."
+  ],
+  "zone": "FR"
+}

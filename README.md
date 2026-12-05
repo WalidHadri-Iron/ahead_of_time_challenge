@@ -99,7 +99,7 @@ trading, Kubernetes, authentication, billing, a custom frontend.
 | Everything lands in ClickHouse | Prices, grid data, every forecast (series, time, model size), proposals, decision events, sandbox queue | `aot/store.py::SCHEMA` |
 | Every agent run traced in Langfuse | One trace per turn: a span per agent, a generation per model call with tokens and cost | `aot/agent.py`, `aot/tracing.py` |
 | One backtest on unseen data; judges score a holdout | Daily replay after 15 Oct 2026; a live holdout forecast issued before the auction | `aot/evaluation.py::run_price_backtest`, `ideas/experiments/live_holdout.py` |
-| Nothing touches the real world unsupervised | No agent can approve or execute; `approve()` requires a named person, refuses stale plans, writes once to a sandbox | `aot/approval.py` |
+| Nothing touches the real world unsupervised | No agent can approve or execute; `approve()` requires a named person, refuses stale plans and a job whose prerequisite is not approved, writes once to a sandbox | `aot/approval.py` |
 | Be upfront about what was built today | Section 10 | this file |
 | 25 pts forecast and prescription quality | Measured backtest, live holdout, the misses stated above | section 1 |
 | 25 pts multi-agent design | Orchestrator plus five helpers with clear handoffs; the critic stops and asks | section 3.3 |
@@ -405,7 +405,11 @@ finishing by `deadline`, outside every blackout.
 Cheapest, Cheapest with buffer and Safest always appear. If two of them pick the same hours they are
 merged into one row with a note, and a match with a baseline is noted as "same hours as …".
 Expected € = power (kW) × hours × mean price (€/MWh) / 1000. For France, each option also
-gets the expected grid carbon intensity from a Timestral forecast of RTE data (secondary).
+gets the expected grid carbon intensity from a Timestral forecast of RTE data (secondary;
+that forecast is stored too, as series `co2:FR`). The job-level "p90 €" applies each hour's
+p90 price: a cautious scenario, not a calibrated 90th percentile of the job's total cost
+(hourly p10–p90 coverage was 61% in the backtest). Jobs start at the next full hour at the
+earliest, because the decision hour is already under way; so "Run now" can still be approved.
 
 **Idle hardware.** With `idle_cost_eur_per_hour` > 0, each option gets `idle hardware €`:
 `aot/agent.py::waiting_hours` × the idle cost, where waiting hours run from the earliest
@@ -483,7 +487,7 @@ scripts/grid.py     CLI: data, price-backtest, forecast-all, backtest, ask
 scripts/evals.py    Langfuse experiment: 9 scenarios, code-based evaluators
 scripts/doctor.py   environment and credential checks
 scripts/clients.py  Mistral, ClickHouse and Langfuse clients (timeouts, no ClickHouse session id)
-tests/              planner, leakage, approval gate, agents, read-only SQL, price path, UTC queue
+tests/              planner, leakage, approval gate (stale, job order), agents (no duplicate drafts), read-only SQL, price path, UTC queue, evaluators
 ideas/              research, decision log, official brief, experiments (price gate, holdout)
 ```
 
@@ -507,7 +511,7 @@ ideas/              research, decision log, official brief, experiments (price g
 6. **Frozen interfaces.** Tool names and arguments, option labels, `Toolbox` method names, store
    method signatures and table columns. Changing one means updating the tests and this README in
    the same change.
-7. **Quality gate before handing back:** `uv run pytest -q` (37 tests) and `uv run ruff check .`
+7. **Quality gate before handing back:** `uv run pytest -q` (43 tests) and `uv run ruff check .`
    both pass; `uv run ruff format .` is applied (line length 100).
 
 ---
@@ -620,10 +624,18 @@ Each workstream owns its files; touch another workstream's files only to fix a b
   reason.
 - *"Wholesale isn't what a site pays."* Correct: we report €/MWh on day-ahead prices; grid
   fees, taxes and contracts are excluded.
+- *"If jobs only swap hours, does the site's bill go down?"* Not necessarily, and we don't
+  claim it. Our numbers are for the modeled flexible workload. The site saves when that
+  workload has room to move: spare capacity (inference fleets at night), jobs with different
+  power draws, or demand exposed to spot prices. We have not modeled displaced work or a
+  whole-site bill; the yearly figure in the app is an illustration, not a result.
+- *"Do you beat a scheduler that waits and replans after each auction?"* Not measured: our
+  baseline commits within the published prices. That comparison is the next experiment.
 
 **Submission checklist (16:00 hard stop):** the repo with this README; a short demo video; the
-Langfuse project link. Do not commit `.env`, `data/`, `artifacts/` or the organizers' slides PDF
-(all gitignored).
+Langfuse project link. The small result files in `artifacts/` (backtests, the holdout forecast,
+the evaluation runs) are committed so a fresh clone shows the Backtest and Live holdout tabs;
+`.env`, `data/` and the organizers' slides PDF stay gitignored.
 
 ---
 
@@ -638,7 +650,7 @@ Langfuse project link. Do not commit `.env`, `data/`, `artifacts/` or the organi
 | Carbon backtest (FlexWindow origin), Timestral-28M | −23.8% carbon intensity vs run now, 47 days | `artifacts/flexwindow-backtest.json` |
 | Forecasts stored for all 14 zones | `forecast-all` at 13:13: 14 forecasts (one per zone, 21 quantiles, up to 72 h) in 8.2 s on the GPU with Timestral-209M. `forecast_accuracy` already scores 33 stored forecasts in 10 zones against prices published afterwards | `forecasts` table, `docs/demo-queries.sql` |
 | Live holdout, 8 countries (Timestral-28M, issued 11:01 before the auction) | 7 countries scored on 6 Dec (24 h each; IT-North not yet published): Timestral MAE 11.4 €/MWh vs 14.3 for same-as-yesterday; better in 6 of 7. **France is the miss**: 25.4 vs 19.4. p10–p90 coverage 96% (nominal 80%: the range was too wide that day). One day only | `artifacts/holdout/`, `live_holdout.py score` |
-| Langfuse evaluation | Experiment `gridflex-agent`, run `gridflex-20261205-1346` (after fix `4be913c`), 10 scenarios: **all checks passed on 10 of 10**; correct behaviour, grounded numbers and every constraint and preference check 1.0; 0 tool errors; clarity judge 0.975; $0.030 and 13.1 s per run ($0.30 in total). The run before the fix (`1326`) scored 0.9: the fine-tune was drafted twice after "Yes, proceed.". Full write-up: [docs/evaluation.md](docs/evaluation.md) | Langfuse dataset `gridflex-scenarios`, `scripts/evals.py` |
+| Langfuse evaluation | Experiment `gridflex-agent`, run `gridflex-20261205-1346` (after fix `4be913c`), 10 scenarios: **all checks passed on 10 of 10**; correct behaviour, grounded numbers and every constraint and preference check 1.0; 0 tool errors; clarity judge 0.975; $0.030 and 13.1 s per run ($0.30 in total). The run before the fix (`1326`) scored 0.9: the fine-tune was drafted twice after "Yes, proceed.". After the approval fixes, run `gridflex-final-20261205-1300` again passed all checks on 10 of 10 (0 tool errors, clarity 0.95, $0.031 and 11.7 s per run). Run outputs: `artifacts/evals/`. Full write-up: [docs/evaluation.md](docs/evaluation.md) | Langfuse dataset `gridflex-scenarios`, `scripts/evals.py` |
 
 ---
 

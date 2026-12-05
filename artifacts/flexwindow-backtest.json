@@ -1,0 +1,63 @@
+{
+  "question": "Does planning a flexible job on a Timestral forecast lower the carbon intensity it actually ran at, compared with simple policies?",
+  "data": "RTE \u00e9CO2mix national carbon intensity (taux_co2), hourly mean, Licence Ouverte v2.0",
+  "model": "mistralai/Timestral-28M",
+  "period": {
+    "start": "2026-10-16",
+    "end": "2026-12-01",
+    "decision_days": 47
+  },
+  "unseen_data_note": "All decision days fall after Timestral's public release on 2026-10-15; each forecast sees only data before its decision time.",
+  "job": {
+    "duration_hours": 4,
+    "power_kw": 100.0,
+    "released_at_local_hour": 17,
+    "must_finish_within_hours": 40,
+    "max_chunks": 1
+  },
+  "policies": {
+    "run_now": {
+      "realized_g_per_kwh": 41.36,
+      "vs_run_now_pct": 0.0,
+      "oracle_saving_captured_pct": 0.0,
+      "kg_co2_per_job": 16.54
+    },
+    "fixed_night": {
+      "realized_g_per_kwh": 34.07,
+      "vs_run_now_pct": -17.6,
+      "oracle_saving_captured_pct": 49.5,
+      "kg_co2_per_job": 13.63
+    },
+    "seasonal_naive_planner": {
+      "realized_g_per_kwh": 33.7,
+      "vs_run_now_pct": -18.5,
+      "oracle_saving_captured_pct": 52.0,
+      "kg_co2_per_job": 13.48
+    },
+    "timestral_planner": {
+      "realized_g_per_kwh": 31.52,
+      "vs_run_now_pct": -23.8,
+      "oracle_saving_captured_pct": 66.9,
+      "kg_co2_per_job": 12.61
+    },
+    "oracle": {
+      "realized_g_per_kwh": 26.65,
+      "vs_run_now_pct": -35.6,
+      "oracle_saving_captured_pct": 100.0,
+      "kg_co2_per_job": 10.66
+    }
+  },
+  "timestral_beats_or_ties_fixed_night_pct": 76.6,
+  "forecast": {
+    "timestral_mae": 9.31,
+    "seasonal_naive_mae": 10.41,
+    "timestral_wql": 0.2085,
+    "timestral_p10_p90_coverage": 0.707
+  },
+  "runtime_seconds": 4.4,
+  "limitations": [
+    "Average (location-based) grid intensity, not marginal emissions: a modeled exposure, not verified emissions avoided.",
+    "One national signal and one standard job shape; decision days are not independent.",
+    "Model size and covariates were chosen on an earlier run of this same period; re-run on days after 2026-12-03 for a strictly untouched test."
+  ]
+}
