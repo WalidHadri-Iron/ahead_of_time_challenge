@@ -501,3 +501,42 @@ def test_follow_up_turns_are_told_what_is_drafted_and_pending():
     assert "user_confirmed_risk=true" in note
     fresh = Toolbox(store=store, model=FakeModel(), as_of=toolbox.as_of, tracer=Tracer(client=None))
     assert fresh.session_note() == ""
+
+
+def test_run_now_can_be_approved_once_the_agents_finish():
+    store = make_store()
+    as_of = pd.Timestamp("2026-10-20 15:00", tz="Europe/Paris").tz_convert("UTC")
+    toolbox = Toolbox(
+        store=store, model=FakeModel(), as_of=as_of, tracer=Tracer(client=None), sub_model=None
+    )
+    toolbox.compare_schedules(4, 100, (as_of + pd.Timedelta(hours=30)).isoformat(), name="job")
+    run_now = next(p for p in toolbox.plans if p.policy == "run_now")
+    assert min(run_now.slots) == as_of + pd.Timedelta(hours=1)  # the decision hour has begun
+    toolbox.review_plan("Run now")
+    draft = toolbox.draft_proposal("Run now", "now", user_confirmed_risk=True)
+    assert approve(store, draft["proposal_id"], "tester", now=as_of) == "executed"
+
+
+def test_a_dependent_job_waits_for_its_prerequisite_to_be_approved():
+    store, toolbox, deadline, first = _drafted_training()
+    later = (pd.Timestamp(deadline) + pd.Timedelta(hours=4)).isoformat()
+    toolbox.compare_schedules(4, 300, later, name="evaluation", after="training")
+    toolbox.review_plan("Cheapest")
+    second = toolbox.draft_proposal("Cheapest", "eval", user_confirmed_risk=True)
+    now = toolbox.as_of
+    with pytest.raises(ApprovalError, match="approve that one first"):
+        approve(store, second["proposal_id"], "tester", now=now)
+    reject(store, first["proposal_id"], "tester", "not this week")
+    with pytest.raises(ApprovalError, match="which is rejected"):
+        approve(store, second["proposal_id"], "tester", now=now)
+
+
+def test_dependent_job_is_approved_after_its_prerequisite_and_carbon_is_stored():
+    store, toolbox, deadline, first = _drafted_training()
+    later = (pd.Timestamp(deadline) + pd.Timedelta(hours=4)).isoformat()
+    toolbox.compare_schedules(4, 300, later, name="evaluation", after="training")
+    toolbox.review_plan("Cheapest")
+    second = toolbox.draft_proposal("Cheapest", "eval", user_confirmed_risk=True)
+    assert approve(store, first["proposal_id"], "tester", now=toolbox.as_of) == "executed"
+    assert approve(store, second["proposal_id"], "tester", now=toolbox.as_of) == "executed"
+    assert any((rows["series"] == "co2:FR").any() for rows in store.forecasts.values())

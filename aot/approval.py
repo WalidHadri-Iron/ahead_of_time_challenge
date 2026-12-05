@@ -7,6 +7,7 @@ happen only in `_execute`, still behind the same checks.
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
 
 import pandas as pd
@@ -37,6 +38,12 @@ def approve(
     if not reviewer.strip():
         raise ApprovalError("A named reviewer is required")
     proposal = _pending(store, proposal_id)
+    after = json.loads(proposal["job_json"]).get("after_proposal", "")
+    if after and store.status(after) not in ("approved", "executed"):
+        raise ApprovalError(
+            f"This job must run after {after}, which is {store.status(after) or 'unknown'}: "
+            "approve that one first"
+        )
     first_slot = min(pd.Timestamp(s) for s in proposal["slots"])
     if first_slot.tzinfo is None:
         first_slot = first_slot.tz_localize("UTC")

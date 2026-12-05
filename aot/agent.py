@@ -404,7 +404,11 @@ class Toolbox:
         after,
         idle_cost_eur_per_hour=0.0,
     ) -> dict:
-        start = max(parse_time(earliest_start, self.as_of), self.as_of.to_pydatetime())
+        # The decision hour is already under way: a job starts at the next full hour at the
+        # earliest, so a "Run now" proposal can still be approved once the agents finish.
+        first_hour = (self.as_of.floor("h") + pd.Timedelta(hours=1)).to_pydatetime()
+        start = max(parse_time(earliest_start, self.as_of), first_hour)
+        after_proposal = ""
         if after:
             if after not in self.drafted:
                 raise ValueError(
@@ -413,6 +417,9 @@ class Toolbox:
                 )
             previous_end = max(self.drafted[after].slots) + pd.Timedelta(hours=1)
             start = max(start, previous_end.to_pydatetime())
+            after_proposal = next(
+                p.proposal_id for p in reversed(self.proposals) if p.job.name == after
+            )
         end = parse_time(deadline, self.as_of)
         job = Job(
             name=name,
@@ -421,6 +428,7 @@ class Toolbox:
             earliest_start=start,
             deadline=end,
             max_chunks=max_chunks,
+            after_proposal=after_proposal,
             blackouts=[
                 Blackout(
                     start=parse_time(b["start"], self.as_of), end=parse_time(b["end"], self.as_of)
@@ -466,7 +474,10 @@ class Toolbox:
             horizon = int((index[-1] - co2.dropna().index[-1]) / pd.Timedelta(hours=1))
             if horizon < 1:
                 return
-            path = self.model.forecast(co2, horizon).median.reindex(index)
+            carbon = self.model.forecast(co2, horizon)
+            carbon.series = "co2:FR"
+            self.store.save_forecast(carbon)  # every forecast is kept in ClickHouse
+            path = carbon.median.reindex(index)
             path = path.fillna(co2.reindex(index))
             for plan in plans:
                 value = path.reindex(plan.slots).mean()

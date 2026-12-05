@@ -36,6 +36,7 @@ class Job(BaseModel):
     deadline: datetime  # the job must have finished by this time
     max_chunks: int = Field(default=1, ge=1, le=8)
     blackouts: list[Blackout] = Field(default_factory=list)
+    after_proposal: str = ""  # proposal that must be approved before this job (job order)
 
     @model_validator(mode="after")
     def _check(self) -> Job:
