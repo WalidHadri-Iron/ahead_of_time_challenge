@@ -34,6 +34,8 @@ SUB_STEPS = 4
 MAX_HORIZON_HOURS = 96
 DEFAULT_HORIZON_HOURS = 72
 DEFAULT_SUB_MODEL = "mistral-small-latest"
+REASONING_MODELS = ("mistral-large-4",)  # accept reasoning_effort "low" or "high", not "none"
+REASONING_MAX_TOKENS = 4000
 # USD per million tokens (input, output). Assumed list prices; override with MISTRAL_PRICES,
 # a JSON object such as {"mistral-large": [2, 6]} keyed by model-name prefix.
 DEFAULT_PRICES = {
@@ -117,7 +119,10 @@ def _tool(name: str, description: str, properties: dict, required: list[str]) ->
 
 
 _JOB_PROPERTIES = {
-    "name": {"type": "string"},
+    "name": {
+        "type": "string",
+        "description": "Short job name from the request, e.g. 'fine-tune'; 'after' refers to it",
+    },
     "duration_hours": {"type": "integer", "minimum": 1, "maximum": 72},
     "power_kw": {"type": "number", "exclusiveMinimum": 0},
     "earliest_start": {"type": "string", "description": "ISO time in Paris time, or 'now'"},
@@ -165,7 +170,7 @@ TOOLS = [
         "compare_schedules",
         "Planner: feasible schedules for the job with expected cost, p90 range and carbon.",
         _JOB_PROPERTIES,
-        ["duration_hours", "power_kw", "deadline"],
+        ["name", "duration_hours", "power_kw", "deadline"],
     ),
     _tool(
         "ask_energy_analyst",
@@ -273,6 +278,11 @@ class Toolbox:
         }
         if tools:
             kwargs.update(tools=tools, tool_choice="auto", parallel_tool_calls=False)
+        if model.startswith(REASONING_MODELS):
+            # These models think before answering and the thinking shares max_tokens: at the
+            # default effort an 800-token budget ran out before any tool call was made.
+            kwargs["reasoning_effort"] = os.getenv("MISTRAL_REASONING_EFFORT", "low")
+            kwargs["max_tokens"] = max(max_tokens, REASONING_MAX_TOKENS)
         with self.tracer.observe(name, as_type="generation", model=model, input=messages) as gen:
             response = self.llm.chat.complete(**kwargs)
             message = response.choices[0].message
@@ -490,11 +500,7 @@ class Toolbox:
                 )
                 calls = message.tool_calls or []
                 if not calls:
-                    answer = (
-                        message.content
-                        if isinstance(message.content, str)
-                        else str(message.content)
-                    )
+                    answer = _text(message.content)
                     break
                 messages.append(_assistant_message(message))
                 for call in calls:
@@ -603,7 +609,7 @@ class Toolbox:
                     ],
                     max_tokens=150,
                 )
-                review["critique"] = message.content if isinstance(message.content, str) else ""
+                review["critique"] = _text(message.content)
             self.reviews[option] = review
             span.update(output=review)
         return review
@@ -700,6 +706,14 @@ def _arguments(raw) -> dict:
     return json.loads(raw or "{}")
 
 
+def _text(content) -> str:
+    """The visible text of a reply. Reasoning models return a list of chunks; their
+    ThinkChunks carry no `text` and are left out."""
+    if content is None or isinstance(content, str):
+        return content or ""
+    return "".join(getattr(chunk, "text", "") or "" for chunk in content)
+
+
 def _assistant_message(message) -> dict:
     return {
         "role": "assistant",
@@ -761,11 +775,7 @@ def run_agent(
                     message = toolbox.chat("orchestrator-chat", model_name, messages, TOOLS)
                     calls = message.tool_calls or []
                     if not calls:
-                        reply = (
-                            message.content
-                            if isinstance(message.content, str)
-                            else str(message.content or "")
-                        )
+                        reply = _text(message.content)
                         break
                     messages.append(_assistant_message(message))
                     for call in calls:

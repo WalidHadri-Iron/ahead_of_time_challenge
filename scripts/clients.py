@@ -15,7 +15,8 @@ def load_config() -> None:
 def mistral_client():
     from mistralai.client import Mistral
 
-    return Mistral(api_key=os.environ["MISTRAL_API_KEY"], timeout_ms=15_000)
+    # Mistral Large 4 reasons before answering; a single call can take over 15 s.
+    return Mistral(api_key=os.environ["MISTRAL_API_KEY"], timeout_ms=90_000)
 
 
 def clickhouse_client():
@@ -29,7 +30,8 @@ def clickhouse_client():
         database=os.getenv("CLICKHOUSE_DATABASE", "default"),
         secure=os.getenv("CLICKHOUSE_SECURE", "true").lower() == "true",
         connect_timeout=10,
-        send_receive_timeout=15,
+        # An idle ClickHouse Cloud service takes up to ~30 s to wake on the first query.
+        send_receive_timeout=60,
         # The Streamlit app shares one client across reruns and browser sessions; a session
         # id would make overlapping queries fail with "concurrent queries within the same
         # session". Nothing here relies on session state (temporary tables or SET).

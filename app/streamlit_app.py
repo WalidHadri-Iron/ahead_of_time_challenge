@@ -248,13 +248,20 @@ with plan_tab:
         if prompt:
             state.chat.append({"role": "user", "content": prompt})
             toolbox = toolbox_for_session()
-            with st.spinner(
-                "The orchestrator is working with the forecast, scheduling and risk agents…"
-            ):
-                turn = run_agent(state.chat, toolbox, session_id=state.session_id)
-            state.chat.append({"role": "assistant", "content": turn.reply})
-            state.turn = turn
-            st.rerun()
+            try:
+                with st.spinner(
+                    "The orchestrator is working with the forecast, scheduling and risk agents…"
+                ):
+                    turn = run_agent(state.chat, toolbox, session_id=state.session_id)
+            except Exception as exc:  # a timeout or API error must not take the page down
+                state.chat.pop()
+                st.error(
+                    f"The agents could not finish ({type(exc).__name__}). Send the message again."
+                )
+            else:
+                state.chat.append({"role": "assistant", "content": turn.reply})
+                state.turn = turn
+                st.rerun()
     else:
         st.info(
             "No MISTRAL_API_KEY: form mode uses the same forecast, scheduler, critic and "

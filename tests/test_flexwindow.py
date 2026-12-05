@@ -435,3 +435,20 @@ def test_idle_hardware_cost_makes_the_critic_stop_a_plan_that_waits():
     # Without an idle cost the same job is only reordered, so waiting is not a concern.
     toolbox.compare_schedules(6, 80, deadline)
     assert not any("idles" in c for c in toolbox.review_plan("Cheapest")["concerns"])
+
+
+def test_job_queue_slots_stay_in_utc_whatever_the_host_timezone():
+    from datetime import UTC, datetime
+
+    from aot.store import utc_datetime
+
+    expected = datetime(2026, 12, 6, 1, 0, tzinfo=UTC)  # Sunday 02:00 in Paris
+    assert utc_datetime(datetime(2026, 12, 6, 1, 0)) == expected  # naive, as read from ClickHouse
+    assert utc_datetime(pd.Timestamp("2026-12-06 02:00", tz="Europe/Paris")) == expected
+    assert utc_datetime(pd.Timestamp("2026-12-06 01:00", tz="UTC")).tzinfo is not None
+    assert (
+        "name"
+        in next(t for t in TOOLS if t["function"]["name"] == "compare_schedules")["function"][
+            "parameters"
+        ]["required"]
+    )

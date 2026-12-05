@@ -95,6 +95,14 @@ SCHEMA = [
 READ_ONLY_PATTERN = re.compile(r"^\s*(SELECT|WITH|DESCRIBE|SHOW|EXPLAIN)\b", re.IGNORECASE)
 
 
+def utc_datetime(value) -> datetime:
+    """Timezone-aware UTC datetime for inserts. clickhouse-connect reads DateTime('UTC') back
+    as naive UTC but inserts naive values as host-local time, so slots read from a proposal
+    and written to the job queue moved by the host's UTC offset (one hour early in Paris)."""
+    ts = pd.Timestamp(value)
+    return (ts.tz_localize("UTC") if ts.tzinfo is None else ts.tz_convert("UTC")).to_pydatetime()
+
+
 def now_utc() -> datetime:
     return datetime.now(UTC)
 
@@ -378,7 +386,7 @@ class ClickHouseStore(MemoryStore):
         at = now_utc()
         self.client.insert(
             "scheduled_jobs",
-            [[proposal_id, job_name, pd.Timestamp(s).to_pydatetime(), power_kw, at] for s in slots],
+            [[proposal_id, job_name, utc_datetime(s), power_kw, at] for s in slots],
             column_names=["proposal_id", "job_name", "slot", "power_kw", "scheduled_at"],
         )
 
