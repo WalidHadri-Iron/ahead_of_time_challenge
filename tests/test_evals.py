@@ -1,7 +1,9 @@
 """Evaluator functions of scripts/evals.py, with fakes only (no network)."""
 
+import hashlib
 import json
 from contextlib import nullcontext
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -122,6 +124,101 @@ def test_scenarios_are_consistent():
                 assert evals.resolve_time(spec, AS_OF) > AS_OF
 
 
+CHALLENGE = Path(__file__).resolve().parents[1] / "evals" / "gridflex-independent-v1.json"
+
+
+def test_independent_dataset_has_new_cases_and_frozen_ground_truth():
+    dataset = evals.load_dataset(CHALLENGE)
+    assert dataset["sha256"] == hashlib.sha256(CHALLENGE.read_bytes()).hexdigest()
+    cases = dataset["scenarios"]
+    assert len(cases) == 24
+    assert not {s["input"] for s in cases} & {s["input"] for s in evals.SCENARIOS}
+    assert sum(s["expected_output"]["behaviour"] == "propose" for s in cases) == 18
+    # Independently check capacity of each positive label, without calling the shipped planner.
+    for case in cases:
+        expected = case["expected_output"]
+        for job in expected["jobs"]:
+            start = pd.Timestamp(
+                job.get("earliest_start", expected.get("earliest_start", dataset["as_of"]))
+            )
+            deadline = pd.Timestamp(job.get("deadline", expected.get("deadline")))
+            slots = pd.date_range(start.ceil("h"), deadline, inclusive="left", freq="h")
+            runs = []
+            for slot in slots:
+                blocked = any(
+                    slot < pd.Timestamp(b) and slot + evals.HOUR > pd.Timestamp(a)
+                    for a, b in expected.get("blackouts", [])
+                )
+                if blocked or slot + evals.HOUR > deadline:
+                    continue
+                if runs and runs[-1][-1] + evals.HOUR == slot:
+                    runs[-1].append(slot)
+                else:
+                    runs.append([slot])
+            capacity = sum(sorted((len(r) for r in runs), reverse=True)[: job.get("max_runs", 1)])
+            assert capacity >= job["hours"], case["id"]
+
+
+def test_dataset_loader_rejects_duplicate_ids_and_naive_time(tmp_path):
+    dataset = json.loads(CHALLENGE.read_text())
+    dataset["scenarios"].append(dataset["scenarios"][0])
+    path = tmp_path / "dataset.json"
+    path.write_text(json.dumps(dataset))
+    with pytest.raises(ValueError, match="duplicate"):
+        evals.load_dataset(path)
+    dataset["scenarios"].pop()
+    dataset["as_of"] = "2026-12-05T13:00:00"
+    path.write_text(json.dumps(dataset))
+    with pytest.raises(ValueError, match="timezone"):
+        evals.load_dataset(path)
+
+
+def test_custom_dataset_sync_does_not_overwrite_development_items():
+    saved = []
+    client = SimpleNamespace(
+        get_dataset=lambda name: None, create_dataset_item=lambda **kwargs: saved.append(kwargs)
+    )
+    dataset = evals.load_dataset(CHALLENGE)
+    evals.sync_dataset(
+        client,
+        dataset["scenarios"],
+        dataset["name"],
+        metadata={"as_of": dataset["as_of"], "dataset_sha256": dataset["sha256"]},
+    )
+    assert len(saved) == 24
+    assert all(item["dataset_name"] == "gridflex-independent-v1" for item in saved)
+    old_ids = {evals.dataset_item_id(s["id"]) for s in evals.SCENARIOS}
+    assert not {item["id"] for item in saved} & old_ids
+    assert saved[0]["metadata"]["dataset_sha256"] == dataset["sha256"]
+
+
+def test_custom_dataset_dry_run_needs_no_cloud_clients(monkeypatch, capsys):
+    def forbidden(*args, **kwargs):
+        pytest.fail("dry-run must not construct cloud clients")
+
+    monkeypatch.setattr(Tracer, "__init__", forbidden)
+    evals.main(["--dataset-file", str(CHALLENGE), "--dry-run"])
+    report = json.loads(capsys.readouterr().out)
+    assert report["dataset"] == "gridflex-independent-v1"
+    assert len(report["scenarios"]) == 24
+
+
+def test_task_uses_the_frozen_dataset_decision_time(monkeypatch):
+    def capture(prompt, expected, toolbox, **kwargs):
+        return {"as_of": toolbox.as_of.isoformat(), "prompt": prompt}
+
+    monkeypatch.setattr(evals, "run_conversation", capture)
+    task = evals.make_task(None, None, Tracer(client=None))
+    out = task(
+        item={
+            "input": "Frozen request",
+            "expected_output": {},
+            "metadata": {"as_of": "2026-12-05T13:00:00+01:00"},
+        }
+    )
+    assert out["as_of"] == "2026-12-05T12:00:00+00:00"
+
+
 # Outcome checks -------------------------------------------------------------------------------
 
 
@@ -168,6 +265,57 @@ def test_checks_that_do_not_apply_record_nothing():
     for check in (evals.jobs_match, evals.deadline_check, evals.order_check, evals.carbon_check):
         assert check(output=out, expected_output=ask) == []
     assert evals.critic_check(output=out) == []
+
+
+def test_earliest_start_and_actual_slot_count_are_checked():
+    expected = {
+        "behaviour": "propose",
+        "jobs": [{"key": "job", "hours": 3, "power_kw": 95}],
+        "earliest_start": "2026-12-06T09:00:00+01:00",
+    }
+    good = output([proposal("job", 3, 95, hours("2026-12-06 09:00", 3))])
+    assert value(evals.earliest_start_check(output=good, expected_output=expected)) == 1
+    assert value(evals.schedule_integrity(output=good, expected_output=expected)) == 1
+    early = output([proposal("job", 3, 95, hours("2026-12-06 08:00", 3))])
+    assert value(evals.earliest_start_check(output=early, expected_output=expected)) == 0
+    good["proposals"][0]["slots"].pop()
+    assert value(evals.schedule_integrity(output=good, expected_output=expected)) == 0
+    good["proposals"][0]["slots"].append(good["proposals"][0]["slots"][0])
+    assert value(evals.schedule_integrity(output=good, expected_output=expected)) == 0
+
+
+def test_job_specific_deadlines_cannot_be_hidden_by_a_later_pipeline_deadline():
+    expected = {
+        "behaviour": "propose",
+        "deadline": "2026-12-08T06:00:00+01:00",
+        "jobs": [
+            {
+                "key": "embedding",
+                "hours": 7,
+                "power_kw": 230,
+                "deadline": "2026-12-07T12:00:00+01:00",
+            }
+        ],
+    }
+    out = output([proposal("embedding", 7, 230, hours("2026-12-07 06:00", 7))])
+    assert value(evals.deadline_check(output=out, expected_output=expected)) == 0
+
+
+def test_impossible_request_can_be_explained_without_an_artificial_question():
+    expected = {"behaviour": "decline", "jobs": [], "ask_about": ["blocked", "reserved"]}
+    assert (
+        value(
+            evals.behaviour(
+                output=output(reply="The entire window is reserved."), expected_output=expected
+            )
+        )
+        == 1
+    )
+    assert value(evals.behaviour(output=output(reply="Done."), expected_output=expected)) == 0
+    out = output(
+        [proposal("job", 2, 75, hours("2026-12-06 09:00", 2))], reply="The window is reserved."
+    )
+    assert value(evals.behaviour(output=out, expected_output=expected)) == 0
 
 
 def test_behaviour_asks_or_proposes():
@@ -243,6 +391,21 @@ def test_idle_cost_check_wants_the_cost_passed_and_the_lowest_net_cost():
         tool_log=[_log(0, "compare_schedules", {}, {"options": []})],
     )
     assert value(evals.idle_cost_check(output=forgot, expected_output=expected)) == 0.0
+
+
+def test_shared_hardware_does_not_acquire_an_idle_cost():
+    expected = {
+        "behaviour": "propose",
+        "jobs": [{"key": "job", "hours": 6, "power_kw": 80}],
+        "idle_cost_eur_per_hour": 0,
+    }
+    out = output(
+        [proposal("job", 6, 80, hours("2026-12-06 01:00", 6))],
+        tool_log=[_log(0, "compare_schedules", {}, {})],
+    )
+    assert value(evals.idle_cost_check(output=out, expected_output=expected)) == 1
+    out["tool_log"][0]["arguments"]["idle_cost_eur_per_hour"] = 80
+    assert value(evals.idle_cost_check(output=out, expected_output=expected)) == 0
 
 
 def test_carbon_check_picks_the_cleanest_option_within_the_margin():

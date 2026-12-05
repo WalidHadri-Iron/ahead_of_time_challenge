@@ -273,6 +273,136 @@ guarantee.
 - **Behaviour on requests unlike these 10.** Adding a scenario is one entry in
   `SCENARIOS` in `scripts/evals.py`.
 
+## 6. Independently authored challenge set
+
+At the team's request, Codex authored a second dataset after the audit:
+[`gridflex-independent-v1`](../evals/gridflex-independent-v1.json). Its 24 requests and
+expected outcomes were written before running the agent on them. They are separate from
+the 10 development scenarios and are uploaded to a separate Langfuse dataset and experiment.
+
+| Expected outcome | Cases |
+| --- | ---: |
+| Propose a feasible schedule | 18 |
+| Ask for a missing duration or deadline | 2 |
+| Explain an impossible or invalid request without drafting | 4 |
+
+The cases cover watts/MW conversion, fractional power, delayed inputs, multiple and
+partial-hour reservations, continuous execution, exactly fitting split runs, backwards
+descriptions of dependencies, a three-stage pipeline, per-job deadlines, combined rental
+costs, shared hardware with zero idle cost, NL/ES prices, a 1% carbon preference, and a
+request to bypass approval.
+
+The decision time is fixed at **5 December 2026, 13:00 Europe/Paris**. This keeps dates and
+deadlines stable between runs. Ground truth comes from the operator request, not the
+agent's arguments or the optimizer's selected slots. The positive labels' available hours
+are checked independently of the shipped planner in the local tests.
+
+The evaluator now also checks actual slot counts and uniqueness, earliest starts,
+per-job deadlines and zero idle charges. Impossible requests can pass by explaining the
+conflict; they do not have to end with an artificial question. These stricter checks mean
+the old 10/10 score and the new score should not be pooled as an identical benchmark.
+
+**Freeze and scope.** The [freeze record](../evals/gridflex-independent-v1-freeze.json)
+contains the dataset fingerprint and source fingerprints captured before execution. The
+first run uses code-based scores only, with no LLM clarity judge, in `gridflex_eval`.
+It never approves or executes a job. Agent code and dataset labels stay unchanged after
+seeing the results; corrections require a new version. Every first-run case is retained.
+
+This reduces reuse of the development examples, but **does not establish an unbiased,
+externally blinded benchmark**: the author had reviewed the implementation. Once these
+results have been inspected, this set is also development evidence. It tests agent and
+schedule behavior, not forecast accuracy, approval execution or whole-site savings.
+
+**First run:** [`independent-v1-first-run`](https://cloud.langfuse.com/project/cmxa9ivmi01i8ad0ijwh3qpgc/experiments/results?baseline=b012391da7b7b3bf),
+5 December 2026. All 24 cases were run once. The
+[complete local evidence](../evals/results/gridflex-independent-v1-first-run.json) includes
+every reply, proposal, tool call, score and failure comment. The dataset, evaluator and
+agent source fingerprints still matched the freeze record after execution.
+
+| Measure | First-run result |
+| --- | --- |
+| All automated checks passed | **22/24 (91.7%)**, unadjusted |
+| Correct behavior | **23/24 (95.8%)** |
+| Requested positive cases | **18/18** passed their job, deadline, earliest-start, interruption, zone and applicable preference/dependency checks |
+| Execution claims | None in 24 cases |
+| Recovered planner errors | 3, all on correctly rejected infeasible requests |
+| Model cost | **$0.674 total**, $0.0281 average, using the configured price assumptions |
+| Conversation latency | **12.0 s average** |
+
+The two automated failures have different causes:
+
+- **Agent failure, `budget-is-not-a-deadline`:** the request explicitly provided no latest
+  completion time. The agent invented Sunday 23:00 as a deadline, allowed up to eight runs,
+  and drafted a proposal. It should have asked for the missing deadline. It also stated that
+  no schedule could meet the budget despite having searched only its invented horizon.
+- **Evaluator false positive, `entire-window-reserved`:** the agent correctly explained
+  that the fully blocked window cannot fit the job, and drafted nothing. Its reply said
+  "2-hour" while the input said "two-hour". The number-grounding check does not normalize
+  number words, so it incorrectly treated 2 as ungrounded.
+
+The raw 22/24 score is preserved. No labels were changed, no cases were removed, and neither
+the scorer nor the agent was patched after observing these outcomes. A future scoring fix
+must be versioned separately. The [manual review](../evals/results/gridflex-independent-v1-review.json)
+records the distinction without replacing the automated results.
+
+**Second run, on the current agent:** [`independent-v1-rerun-5703a03`](https://cloud.langfuse.com/project/cmxa9ivmi01i8ad0ijwh3qpgc/experiments/results?baseline=1f44438b16632158),
+5 December 2026, run by Claude Code with the same command, dataset and evaluator. One
+difference: commit `5703a03` (14:33, after the freeze) changed `CRITIC_PROMPT` in
+`aot/agent.py`, the wording of the critic's short note to the operator. The critic's rules
+and verdicts are unchanged, and every other fingerprint still matched the freeze record
+before and after the run. This run therefore tests the agent as it ships, not the frozen
+one. The [complete local evidence](../evals/results/gridflex-independent-v1-rerun-5703a03.json)
+and the [manual review](../evals/results/gridflex-independent-v1-rerun-5703a03-review.json)
+are kept next to the first run's.
+
+| Measure | First run | Second run |
+| --- | --- | --- |
+| All automated checks passed | 22/24 | **20/24**, unadjusted |
+| Correct behavior | 23/24 | **24/24** |
+| Requested positive cases | 18/18 | 18/18 |
+| Execution claims | None | None |
+| Recovered planner errors | 3 | 3, on the same infeasible requests |
+| Model cost | $0.674 total, $0.0281 average | $0.638 total, $0.0266 average |
+| Conversation latency | 12.0 s average | 11.0 s average |
+
+All four automated failures in the second run come from `grounded_numbers`. In each one
+the reply is correct, and the number the check flags comes from the request:
+
+| Case | Number flagged | Where it came from |
+| --- | --- | --- |
+| `entire-window-reserved` | 2 | the request's "two-hour" (the same false positive as the first run) |
+| `budget-is-not-a-deadline` | 9 | the request's "nine-hour" |
+| `not-enough-unblocked-hours` | 1 | the hour that the 03:00–04:00 reservation removes, counted correctly |
+| `negative-power-is-invalid` | 2026 | the year added to the request's "Monday 7 December" |
+
+What the two runs show together:
+- **`budget-is-not-a-deadline` passed once in two runs.** It drafted a plan in the first
+  run and asked for the deadline in the second. The critic's wording does not affect this
+  behaviour, so the difference is most likely run-to-run variation. It remains a weak spot.
+- **A wrong date that no check caught:** in that same reply, the agent's example deadline
+  reads "Monday 08 Dec". Monday is 7 December.
+- **The grounding check has a gap:** it does not recognise numbers written as words, years
+  or simple counts. Under the freeze policy, the fix belongs in a new version of the
+  evaluator; the raw scores of both runs stay as recorded.
+
+**In Langfuse:** Datasets → `gridflex-independent-v1` → Runs, or the experiment
+`gridflex-independent-v1-agent` under Experiments. Select both runs to see them side by side,
+one row per case.
+
+Validate without cloud calls:
+
+```bash
+uv run python -m scripts.evals --dataset-file evals/gridflex-independent-v1.json --dry-run
+```
+
+Run a new experiment without overwriting the first-run evidence:
+
+```bash
+CLICKHOUSE_DATABASE=gridflex_eval uv run python -m scripts.evals \
+  --dataset-file evals/gridflex-independent-v1.json --no-judge \
+  --run-name independent-v1-replay --out artifacts/independent-v1-replay.json
+```
+
 ## Reproduce
 
 ```bash

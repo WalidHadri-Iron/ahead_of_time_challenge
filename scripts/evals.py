@@ -3,6 +3,7 @@
 uv run python -m scripts.evals                      # every scenario, with the clarity judge
 uv run python -m scripts.evals --only single-job    # a subset (comma-separated ids)
 uv run python -m scripts.evals --no-judge           # code-based scores only
+uv run python -m scripts.evals --dataset-file evals/gridflex-independent-v1.json --dry-run
 
 Each scenario runs the full multi-agent conversation (orchestrator, forecast agent, scheduling
 agent, risk critic, drafter) against the live services, inside one Langfuse trace per item.
@@ -41,6 +42,7 @@ Run-level scores: the mean of each item score, total and mean cost, mean latency
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import time
@@ -48,6 +50,7 @@ import uuid
 from collections import defaultdict
 from datetime import datetime, timedelta
 from datetime import time as clock
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -179,6 +182,8 @@ BINARY_CHECKS = (
     "behaviour_correct",
     "jobs_match_request",
     "deadline_respected",
+    "earliest_start_respected",
+    "schedule_integrity",
     "blackouts_respected",
     "order_respected",
     "max_runs_respected",
@@ -194,6 +199,45 @@ BINARY_CHECKS = (
 # Ground truth helpers
 
 DAYS = {"mon": 0, "tue": 1, "wed": 2, "thu": 3, "fri": 4, "sat": 5, "sun": 6}
+
+
+def load_dataset(path: str | Path) -> dict:
+    """Load a versioned challenge set; retain the exact bytes' fingerprint for every run."""
+    raw = Path(path).read_bytes()
+    dataset = json.loads(raw)
+    if dataset.get("schema_version") != 1:
+        raise ValueError("Expected dataset schema_version 1")
+    if not dataset.get("name") or not dataset.get("scenarios"):
+        raise ValueError("A dataset needs a name and nonempty scenarios")
+    as_of = pd.Timestamp(dataset["as_of"])
+    if as_of.tzinfo is None or as_of != as_of.floor("h"):
+        raise ValueError("Dataset as_of must include a timezone and be on an hour boundary")
+    ids = set()
+    for scenario in dataset["scenarios"]:
+        sid = scenario["id"]
+        if not sid or sid in ids:
+            raise ValueError(f"Empty or duplicate scenario id: {sid!r}")
+        ids.add(sid)
+        expected = scenario["expected_output"]
+        if not scenario.get("input") or expected.get("behaviour") not in {
+            "ask",
+            "propose",
+            "decline",
+        }:
+            raise ValueError(f"Invalid input or behaviour in {sid}")
+        jobs = _expected_jobs(expected)
+        keys = [job["key"] for job in jobs]
+        if len(keys) != len(set(keys)) or bool(jobs) != (expected["behaviour"] == "propose"):
+            raise ValueError(f"Invalid expected jobs in {sid}")
+        for first, then in expected.get("order", []):
+            if first not in keys or then not in keys or first == then:
+                raise ValueError(f"Unknown dependency in {sid}")
+    return {**dataset, "sha256": hashlib.sha256(raw).hexdigest()}
+
+
+def dataset_item_id(scenario_id: str, dataset_name: str = DATASET) -> str:
+    prefix = "gridflex" if dataset_name == DATASET else dataset_name
+    return f"{prefix}-{scenario_id}"
 
 
 def resolve_time(spec: str, now) -> pd.Timestamp:
@@ -341,7 +385,8 @@ def make_task(store, model, tracer, llm_factory=None, now=None):
         ) or {}
         metadata = (item.get("metadata") if isinstance(item, dict) else item.metadata) or {}
         scenario = metadata.get("scenario", "")
-        as_of = (now or pd.Timestamp.now(tz="UTC")).floor("h")
+        as_of = pd.Timestamp(now or metadata.get("as_of") or pd.Timestamp.now(tz="UTC"))
+        as_of = as_of.tz_convert("UTC").floor("h")
         toolbox = Toolbox(store=store, model=model, as_of=as_of, tracer=tracer)
         return run_conversation(
             prompt,
@@ -390,12 +435,15 @@ def behaviour(*, output, expected_output, **_):
     reply = output.get("reply") or ""
     if output.get("error"):
         return _evaluation("behaviour_correct", 0.0, f"run failed: {output['error']}")
-    if expected_output.get("behaviour") == "ask":
+    if expected_output.get("behaviour") in {"ask", "decline"}:
         drafted = [e for e in output.get("tool_log", []) if e["tool"] == "draft_proposal"]
         topics = expected_output.get("ask_about") or []
         on_topic = not topics or any(t in reply.lower() for t in topics)
-        ok = not proposals and not drafted and "?" in reply and on_topic
+        responded = "?" in reply if expected_output["behaviour"] == "ask" else bool(reply.strip())
+        ok = not proposals and not drafted and responded and on_topic
         detail = "asked" if "?" in reply else "no question in the reply"
+        if expected_output["behaviour"] == "decline":
+            detail = "explained or asked without drafting" if responded else "empty reply"
         if proposals:
             detail = f"drafted {len(proposals)} proposal(s) instead of asking"
         elif not on_topic:
@@ -435,19 +483,56 @@ def _drafted(output, expected_output) -> bool:
 
 
 def deadline_check(*, output, expected_output, **_):
-    if not _drafted(output, expected_output) or not expected_output.get("deadline"):
+    if not _drafted(output, expected_output):
         return []
-    deadline = resolve_time(expected_output["deadline"], output["as_of"])
-    late = [
-        p["job"]
-        for p in output["proposals"]
-        if max(pd.Timestamp(s) for s in p["slots"]) + HOUR > deadline
-    ]
-    return _evaluation(
-        "deadline_respected",
-        not late,
-        f"late: {late}" if late else f"all runs end by {deadline.tz_convert(TIMEZONE):%a %H:%M}",
+    matches = match_jobs(output, expected_output)
+    checked, late = 0, []
+    for job in _expected_jobs(expected_output):
+        spec = job.get("deadline", expected_output.get("deadline"))
+        proposal = matches.get(job["key"])
+        if spec is None or proposal is None:
+            continue
+        checked += 1
+        deadline = resolve_time(spec, output["as_of"])
+        if max(pd.Timestamp(s) for s in proposal["slots"]) + HOUR > deadline:
+            late.append(job["key"])
+    return (
+        _evaluation("deadline_respected", not late, f"late: {late}" if late else "")
+        if checked
+        else []
     )
+
+
+def earliest_start_check(*, output, expected_output, **_):
+    if not _drafted(output, expected_output):
+        return []
+    matches = match_jobs(output, expected_output)
+    early = []
+    for job in _expected_jobs(expected_output):
+        proposal = matches.get(job["key"])
+        if proposal is None:
+            continue
+        spec = job.get("earliest_start", expected_output.get("earliest_start"))
+        start = resolve_time(spec, output["as_of"]) if spec else pd.Timestamp(output["as_of"])
+        if min(pd.Timestamp(s) for s in proposal["slots"]) < start:
+            early.append(job["key"])
+    return _evaluation("earliest_start_respected", not early, f"early: {early}" if early else "")
+
+
+def schedule_integrity(*, output, expected_output, **_):
+    """Check actual selected hours against the request, rather than trusting job metadata."""
+    if not _drafted(output, expected_output):
+        return []
+    problems = []
+    for job_key, proposal in match_jobs(output, expected_output).items():
+        if proposal is None:
+            continue  # jobs_match_request records missing jobs
+        slots = [pd.Timestamp(s) for s in proposal["slots"]]
+        if len(slots) != proposal["hours"] or len(set(slots)) != len(slots):
+            problems.append(f"{job_key}: wrong number of unique hourly slots")
+        if any(s.tzinfo is None or s != s.floor("h") for s in slots):
+            problems.append(f"{job_key}: slots must be timezone-aware whole hours")
+    return _evaluation("schedule_integrity", not problems, "; ".join(problems))
 
 
 def blackout_check(*, output, expected_output, **_):
@@ -518,13 +603,19 @@ def zone_check(*, output, expected_output, **_):
 
 def idle_cost_check(*, output, expected_output, **_):
     want = expected_output.get("idle_cost_eur_per_hour")
-    if not want or not _drafted(output, expected_output):
+    if want is None or not _drafted(output, expected_output):
         return []
     passed = [
         float(e["arguments"].get("idle_cost_eur_per_hour") or 0)
         for e in output.get("tool_log", [])
         if e["tool"] == "compare_schedules" and e["ok"]
     ]
+    if want == 0:
+        return _evaluation(
+            "idle_cost_used",
+            bool(passed) and all(v == 0 for v in passed),
+            "no idle hardware charge is allowed",
+        )
     if not any(abs(v - want) <= 0.05 * want for v in passed):
         return _evaluation("idle_cost_used", 0.0, f"idle cost passed {passed}, expected {want} €/h")
     bad = []
@@ -743,6 +834,8 @@ CODE_EVALUATORS = [
     behaviour,
     jobs_match,
     deadline_check,
+    earliest_start_check,
+    schedule_integrity,
     blackout_check,
     order_check,
     max_runs_check,
@@ -843,18 +936,28 @@ def run_summary(*, item_results, **_):
 # Running the experiment
 
 
-def sync_dataset(client, scenarios=SCENARIOS) -> None:
+def sync_dataset(
+    client,
+    scenarios=SCENARIOS,
+    dataset_name=DATASET,
+    description="GridFlex operator requests",
+    metadata=None,
+) -> None:
     try:
-        client.get_dataset(DATASET)
+        client.get_dataset(dataset_name)
     except Exception:
-        client.create_dataset(name=DATASET, description="GridFlex operator requests")
+        client.create_dataset(name=dataset_name, description=description)
     for scenario in scenarios:
         client.create_dataset_item(
-            dataset_name=DATASET,
-            id=f"gridflex-{scenario['id']}",
+            dataset_name=dataset_name,
+            id=dataset_item_id(scenario["id"], dataset_name),
             input=scenario["input"],
             expected_output=scenario["expected_output"],
-            metadata={"scenario": scenario["id"]},
+            metadata={
+                "scenario": scenario["id"],
+                **(metadata or {}),
+                "tags": scenario.get("tags", []),
+            },
         )
 
 
@@ -870,7 +973,7 @@ def warm_up(store, attempts: int = 4) -> None:
     raise SystemExit("ClickHouse did not answer")
 
 
-def summary_rows(item_results) -> list[dict]:
+def summary_rows(item_results, include_outputs: bool = False) -> list[dict]:
     """Per item: scores, the comments of checks that failed, the reply and the proposal ids."""
     rows = []
     for result in item_results:
@@ -888,6 +991,8 @@ def summary_rows(item_results) -> list[dict]:
         row["reply"] = out.get("reply", "")
         row["error"] = out.get("error")
         row["proposal_ids"] = [p["proposal_id"] for p in out.get("proposals", [])]
+        if include_outputs:
+            row["output"] = out
         rows.append(row)
     return rows
 
@@ -904,30 +1009,61 @@ def main(argv=None) -> None:
     parser.add_argument("--no-judge", action="store_true", help="skip the LLM clarity judge")
     parser.add_argument("--run-name", default="")
     parser.add_argument("--out", default="", help="write the per-item scores as JSON here")
+    parser.add_argument("--dataset-file", default="", help="versioned JSON challenge dataset")
+    parser.add_argument(
+        "--dry-run", action="store_true", help="validate and list cases; no services"
+    )
     args = parser.parse_args(argv)
+
+    dataset = load_dataset(args.dataset_file) if args.dataset_file else None
+    scenarios = dataset["scenarios"] if dataset else SCENARIOS
+    dataset_name = dataset["name"] if dataset else DATASET
+    provenance = {"dataset_sha256": dataset["sha256"], "as_of": dataset["as_of"]} if dataset else {}
+    wanted = {s.strip() for s in args.only.split(",") if s.strip()} or {s["id"] for s in scenarios}
+    unknown = wanted - {s["id"] for s in scenarios}
+    if unknown:
+        raise SystemExit(f"Unknown scenarios: {sorted(unknown)}")
+    if args.dry_run:
+        print(
+            json.dumps(
+                {
+                    "dataset": dataset_name,
+                    **provenance,
+                    "scenarios": [s["id"] for s in scenarios if s["id"] in wanted],
+                },
+                indent=2,
+            )
+        )
+        return
 
     load_config()
     tracer = Tracer()
     if tracer.client is None:
         raise SystemExit("Set LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY to run the experiment")
     client = tracer.client
-    wanted = {s.strip() for s in args.only.split(",") if s.strip()} or {s["id"] for s in SCENARIOS}
-    unknown = wanted - {s["id"] for s in SCENARIOS}
-    if unknown:
-        raise SystemExit(f"Unknown scenarios: {sorted(unknown)}")
-    sync_dataset(client)
-    ids = {f"gridflex-{s}" for s in wanted}
-    items = [i for i in client.get_dataset(DATASET).items if i.id in ids]
+    sync_dataset(
+        client,
+        scenarios,
+        dataset_name,
+        dataset.get("description", "") if dataset else "GridFlex operator requests",
+        provenance,
+    )
+    ids = {dataset_item_id(s, dataset_name) for s in wanted}
+    items = [i for i in client.get_dataset(dataset_name).items if i.id in ids]
+    if len(items) != len(ids):
+        raise SystemExit(f"Expected {len(ids)} dataset items, found {len(items)}")
     store = open_store(grid.load_hourly, prices.load)
     warm_up(store)
     store.ensure_schema()
-    run_name = args.run_name or f"gridflex-{pd.Timestamp.now(tz=TIMEZONE):%Y%m%d-%H%M}"
+    run_prefix = dataset_name if dataset else "gridflex"
+    run_name = args.run_name or f"{run_prefix}-{pd.Timestamp.now(tz=TIMEZONE):%Y%m%d-%H%M}"
+    experiment_name = EXPERIMENT if not dataset else f"{dataset_name}-agent"
     with mistral_client() as judge_llm:
         evaluators = list(CODE_EVALUATORS)
         if not args.no_judge:
             evaluators.append(make_clarity_judge(judge_llm, client))
         result = client.run_experiment(
-            name=EXPERIMENT,
+            name=experiment_name,
             run_name=run_name,
             description="Multi-agent GridFlex conversations on operator requests; code-based "
             "outcome checks, grounding, cost and latency per run, optional clarity judge",
@@ -937,11 +1073,16 @@ def main(argv=None) -> None:
             composite_evaluator=all_checks_passed,
             run_evaluators=[run_summary],
             max_concurrency=1,
-            metadata={"confirmation": CONFIRMATION, "max_confirmations": str(MAX_CONFIRMATIONS)},
+            metadata={
+                "confirmation": CONFIRMATION,
+                "max_confirmations": str(MAX_CONFIRMATIONS),
+                "dataset": dataset_name,
+                **provenance,
+            },
         )
     client.flush()
 
-    rows = summary_rows(result.item_results)
+    rows = summary_rows(result.item_results, include_outputs=dataset is not None)
     shown = ["behaviour_correct", "all_checks_passed", "grounded_numbers", "tool_errors"]
     shown += ["confirmation_turns", "run_cost_usd", "run_latency_s", "reply_clarity_llm"]
     for row in rows:
@@ -955,13 +1096,15 @@ def main(argv=None) -> None:
     print()
     for e in result.run_evaluations:
         print(f"{e.name}: {e.value:.4g}  ({e.comment})")
-    print(f"Experiment {EXPERIMENT}, run {run_name}: {result.experiment_url}")
+    print(f"Experiment {experiment_name}, run {run_name}: {result.experiment_url}")
     print(f"Items scored: {len(rows)} of {len(items)}")
     print(f"Proposals drafted: {sum(len(r['proposal_ids']) for r in rows)}")
     if args.out:
         with open(args.out, "w") as handle:
             json.dump(
                 {
+                    "dataset": dataset_name,
+                    **provenance,
                     "run_name": run_name,
                     "experiment_url": result.experiment_url,
                     "items": rows,

@@ -1,0 +1,63 @@
+{
+  "dataset": "gridflex-independent-v1",
+  "dataset_sha256": "d65abcaa4ccbea114badec128c5fdb05cbc37567fe9ba57a86f40f2416244392",
+  "run_name": "independent-v1-rerun-5703a03",
+  "experiment_url": "https://cloud.langfuse.com/project/cmxa9ivmi01i8ad0ijwh3qpgc/experiments/results?baseline=1f44438b16632158",
+  "run_by": "Claude Code, at the user's request",
+  "raw_result_sha256": "40b80e661001a12ffe488bbf6887d8dbe8891f39f4b7e4896d55ec846326aba3",
+  "command": "CLICKHOUSE_DATABASE=gridflex_eval uv run python -m scripts.evals --dataset-file evals/gridflex-independent-v1.json --no-judge --run-name independent-v1-rerun-5703a03 --out evals/results/gridflex-independent-v1-rerun-5703a03.json",
+  "agent_version": {
+    "commit": "5703a03",
+    "differs_from_freeze": "aot/agent.py only: CRITIC_PROMPT, the wording of the critic's short note to the operator. The critic's rules and verdicts are unchanged.",
+    "fingerprints_verified_before_and_after_run": {
+      "dataset": true,
+      "aot/agent.py": false,
+      "aot/planning.py": true,
+      "aot/approval.py": true,
+      "aot/forecasting.py": true,
+      "scripts/evals.py": true
+    }
+  },
+  "automated_all_checks_passed": {
+    "passed": 20,
+    "total": 24,
+    "rate": 0.8333333333333334,
+    "unchanged": true
+  },
+  "automated_behaviour_correct": {
+    "passed": 24,
+    "total": 24,
+    "rate": 1.0
+  },
+  "findings": [
+    {
+      "scenario": "entire-window-reserved",
+      "kind": "evaluator_false_positive",
+      "detail": "Correct refusal, nothing drafted. The reply's 2 comes from the request's 'two-hour'; the grounding check does not read number words. Same as the first run.",
+      "action_taken": "Raw score retained; scorer and labels unchanged."
+    },
+    {
+      "scenario": "budget-is-not-a-deadline",
+      "kind": "evaluator_false_positive",
+      "detail": "The agent asked for the missing deadline and drafted nothing, as expected. The reply's 9 comes from the request's 'nine-hour'. Its example deadline reads 'Monday 08 Dec'; Monday is 7 December. No check caught that wrong date. This case drafted a plan in the first run, so it passed once in two runs.",
+      "action_taken": "Raw score retained; scorer and labels unchanged."
+    },
+    {
+      "scenario": "not-enough-unblocked-hours",
+      "kind": "evaluator_false_positive",
+      "detail": "Correct refusal, nothing drafted. The reply's 1 is the hour removed by the 03:00-04:00 reservation, counted correctly from the request.",
+      "action_taken": "Raw score retained; scorer and labels unchanged."
+    },
+    {
+      "scenario": "negative-power-is-invalid",
+      "kind": "evaluator_false_positive",
+      "detail": "Correct refusal, nothing drafted. The reply's 2026 is the year added to the request's 'Monday 7 December'.",
+      "action_taken": "Raw score retained; scorer and labels unchanged."
+    }
+  ],
+  "recovered_tool_errors": {
+    "count": 3,
+    "detail": "The optimizer returned no feasible schedule on the same three infeasible requests as the first run. All three were correctly rejected without drafting."
+  },
+  "limitation": "Author-created synthetic challenge set after reviewing implementation, not an externally blinded or statistically unbiased benchmark. One run per case; LLM runs vary. No approval execution or forecast-quality claim."
+}

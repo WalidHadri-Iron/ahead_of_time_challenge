@@ -1,0 +1,21 @@
+{
+  "frozen_at_utc": "2026-12-05T13:10:48.445382+00:00",
+  "dataset": "gridflex-independent-v1",
+  "dataset_sha256": "d65abcaa4ccbea114badec128c5fdb05cbc37567fe9ba57a86f40f2416244392",
+  "as_of": "2026-12-05T13:00:00+01:00",
+  "scenario_count": 24,
+  "behaviour_counts": {
+    "propose": 18,
+    "ask": 2,
+    "decline": 4
+  },
+  "source_sha256": {
+    "aot/agent.py": "cbcef9e8b3d2cbfef4eb41c4594c1876fd44c71aed68686faf0ab2f5166208a0",
+    "aot/planning.py": "e21a6c86497565190af6905119569763f39f171a7c422fa10f5fd789214ee260",
+    "aot/approval.py": "55ef500442fde1a609f48dc3c7bee075ccdb4c012e2c931dbdb3191583324abf",
+    "aot/forecasting.py": "9fc10c4c4ad034c8a20e1cb6b6e7abc63e2942cd82faf495fd6d7bf820573d9a",
+    "scripts/evals.py": "17ee9245c3a458f0b5357f0cf4fee84e9bd61cc82d278573893e437c3ef02fa4"
+  },
+  "run_policy": "One complete first run, all cases retained. Agent code and dataset labels stay frozen. Code-based checks only; no LLM judge. No job is approved or executed.",
+  "database": "gridflex_eval"
+}

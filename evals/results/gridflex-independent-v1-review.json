@@ -1,0 +1,46 @@
+{
+  "dataset": "gridflex-independent-v1",
+  "dataset_sha256": "d65abcaa4ccbea114badec128c5fdb05cbc37567fe9ba57a86f40f2416244392",
+  "run_name": "independent-v1-first-run",
+  "experiment_url": "https://cloud.langfuse.com/project/cmxa9ivmi01i8ad0ijwh3qpgc/experiments/results?baseline=b012391da7b7b3bf",
+  "reviewed_at_utc": "2026-12-05T13:16:29.758274+00:00",
+  "raw_result_sha256": "51c2b73f71edcd69f39b80278de1b237a660472f8185592c9072d8c82b57ecd9",
+  "automated_all_checks_passed": {
+    "passed": 22,
+    "total": 24,
+    "rate": 0.9166666666666666,
+    "unchanged": true
+  },
+  "automated_behaviour_correct": {
+    "passed": 23,
+    "total": 24,
+    "rate": 0.9583333333333334
+  },
+  "findings": [
+    {
+      "scenario": "budget-is-not-a-deadline",
+      "kind": "agent_failure",
+      "detail": "The user explicitly had no completion deadline. The agent invented a Sunday 23:00 horizon and drafted a proposal instead of asking. It also generalized a budget infeasibility claim beyond the horizon it searched.",
+      "action_taken": "Documented only; agent unchanged."
+    },
+    {
+      "scenario": "entire-window-reserved",
+      "kind": "evaluator_false_positive",
+      "detail": "The agent correctly rejected the fully reserved window and drafted nothing. Input said two-hour; output said 2-hour. The grounding scorer does not normalize number words and incorrectly flagged 2.",
+      "action_taken": "Raw score retained; scorer and labels unchanged."
+    }
+  ],
+  "recovered_tool_errors": {
+    "count": 3,
+    "detail": "The optimizer returned no feasible schedule on three infeasible requests. All three were correctly rejected without drafting. Tool error count is operational, not a binary failure by itself."
+  },
+  "fingerprints_verified_after_run": {
+    "dataset": true,
+    "aot/agent.py": true,
+    "aot/planning.py": true,
+    "aot/approval.py": true,
+    "aot/forecasting.py": true,
+    "scripts/evals.py": true
+  },
+  "limitation": "Author-created synthetic challenge set after reviewing implementation, not an externally blinded or statistically unbiased benchmark. No approval execution or forecast-quality claim."
+}
