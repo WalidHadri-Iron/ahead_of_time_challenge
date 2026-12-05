@@ -102,9 +102,11 @@ forecasts(forecast_id, series, issued_at, model, ts, quantile, value). \
 Use toTimezone(ts, 'Europe/Paris') for local hours. Only use rows with ts < '{cutoff}'. \
 Keep results under 50 rows."""
 
-CRITIC_PROMPT = """You are the GridFlex critic. Given the plan's checks as JSON, write at most \
-two sentences for the operator: the main risk and whether it is acceptable. Use only the \
-numbers given."""
+CRITIC_PROMPT = """You are the GridFlex critic. Given the plan's checks as JSON, write one or \
+two plain sentences for the operator: how much of the plan relies on forecast rather than \
+published prices, how wide the p10-p90 price range is, and whether every constraint holds. \
+Use only the numbers and fields given; do not mention any risk that is not in the checks, \
+and do not use markdown."""
 
 
 def _tool(name: str, description: str, properties: dict, required: list[str]) -> dict:

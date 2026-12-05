@@ -1,0 +1,77 @@
+/* GridFlex design tokens. Shared by every page; dark redefines tokens, never rules.
+   Light is the default. html[data-theme=dark] switches; no attribute = light. */
+:root{
+  color-scheme:light;
+  --font-sans:Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;
+  --font-mono:"IBM Plex Mono",ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+
+  --bg:#F5F7FA;          /* canvas */
+  --card:#FFFFFF;
+  --card-2:#F8FAFC;      /* subtle fill: table headers, inputs */
+  --line:#D8DFE8;
+  --line-soft:#E8EDF3;
+  --ink:#111827;
+  --muted:#475569;
+  --faint:#94A3B8;
+  --primary:#1D4ED8;
+  --primary-soft:#EFF4FF;
+  --on-primary:#FFFFFF;
+
+  --published:#0369A1;
+  --forecast:#2563EB;
+  --band:rgba(37,99,235,.14);
+  --history:#94A3B8;
+  --blocked:rgba(100,116,139,.16);
+  --deadline:#B45309;
+  --job-a:#2563EB;
+  --job-b:#7C3AED;
+  --job-c:#0D9488;
+  --job-d:#DB2777;
+
+  --ok:#15803D;   --ok-bg:#ECFDF3;   --ok-line:#B7E4C7;
+  --warn:#B45309; --warn-bg:#FFF7E6; --warn-line:#F5D9A8;
+  --bad:#B91C1C;  --bad-bg:#FEF2F2;  --bad-line:#F8C4C4;
+
+  --radius:8px;
+  --radius-sm:6px;
+  --gap:12px;
+  --pad:16px;
+  --shadow:0 1px 2px rgba(15,23,42,.05);
+}
+:root[data-theme=dark]{
+  color-scheme:dark;
+  --bg:#0B1220;
+  --card:#111B2B;
+  --card-2:#0E1726;
+  --line:#29384D;
+  --line-soft:#1D2A3D;
+  --ink:#F1F5F9;
+  --muted:#A3B2C7;
+  --faint:#64748B;
+  --primary:#60A5FA;
+  --primary-soft:#14233B;
+  --on-primary:#0B1220;
+
+  --published:#38BDF8;
+  --forecast:#60A5FA;
+  --band:rgba(96,165,250,.18);
+  --history:#64748B;
+  --blocked:rgba(148,163,184,.16);
+  --deadline:#F59E0B;
+  --job-a:#60A5FA;
+  --job-b:#A78BFA;
+  --job-c:#2DD4BF;
+  --job-d:#F472B6;
+
+  --ok:#4ADE80;   --ok-bg:#0F2A1C;   --ok-line:#1F5135;
+  --warn:#FBBF24; --warn-bg:#2A2110; --warn-line:#5C4515;
+  --bad:#F87171;  --bad-bg:#2C1416;  --bad-line:#5E2427;
+  --shadow:none;
+}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%}
+body{background:var(--bg);color:var(--ink);font:14px/1.5 var(--font-sans);
+  font-feature-settings:"cv11","ss01";-webkit-font-smoothing:antialiased}
+.num,.mono,td.num{font-family:var(--font-mono);font-variant-numeric:tabular-nums}
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);
+  box-shadow:var(--shadow)}

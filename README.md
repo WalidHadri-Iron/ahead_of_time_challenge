@@ -482,7 +482,10 @@ aot/agent.py        prompts, TOOLS, Toolbox (the helpers), run_agent (orchestrat
 aot/approval.py     approve / reject: the only path to the sandbox queue
 aot/evaluation.py   run_price_backtest (GridFlex), run_backtest (carbon, FlexWindow origin)
 aot/tracing.py      Tracer: Langfuse wrapper that does nothing without keys
-app/streamlit_app.py  Plan · Review queue · Live holdout · Backtest · Audit log
+api/server.py       web API for the dashboard (Starlette): plan, re-plan, market, proposals,
+                    approval, evidence, zones; contract in web/API.md
+web/                the dashboard: plain HTML/CSS/JS + ECharts, no build step
+app/streamlit_app.py  first app: Plan · Review queue · Live holdout · Backtest · Audit log
 scripts/grid.py     CLI: data, price-backtest, forecast-all, backtest, ask
 scripts/evals.py    Langfuse experiment: 9 scenarios, code-based evaluators
 scripts/doctor.py   environment and credential checks
@@ -524,7 +527,8 @@ uv run python -m scripts.doctor --online                     # Mistral, ClickHou
 uv run python -m scripts.grid data --download --prices --to-clickhouse  # RTE grid + 14 zones → ClickHouse
 uv run python -m scripts.grid forecast-all                   # forecast every zone, store it
 uv run python -m scripts.grid ask "<request>"                # one orchestrator turn in the terminal
-uv run streamlit run app/streamlit_app.py                    # the app
+uv run uvicorn api.server:app --port 8600                    # the dashboard: http://localhost:8600
+uv run streamlit run app/streamlit_app.py                    # the first app (fallback)
 uv run python -m scripts.grid price-backtest                 # artifacts/gridflex-backtest.{json,csv}
 uv run python -m scripts.grid price-backtest --start 2026-04-01 --end 2026-05-31 --tag spring
 uv run python -m scripts.evals                               # Langfuse experiment

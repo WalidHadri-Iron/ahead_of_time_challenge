@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GridFlex</title>
+<script>
+  // Apply the stored theme before first paint.
+  try { var t = localStorage.getItem('gf-theme'); if (t === 'dark') document.documentElement.dataset.theme = 'dark'; } catch (_) {}
+</script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="pages.css">
+</head>
+<body>
+<header class="nav">
+  <a class="brand" href="#schedule"><span class="brand-mark"><i data-lucide="zap"></i></span>GridFlex</a>
+  <nav class="tabs" aria-label="Pages">
+    <a href="#schedule" data-page="schedule">Schedule</a>
+    <a href="#review" data-page="review">Review</a>
+    <a href="#evidence" data-page="evidence">Evidence</a>
+    <a href="#zones" data-page="zones">Zones</a>
+  </nav>
+  <div class="nav-right">
+    <label class="reviewer"><i data-lucide="user-check"></i><input id="reviewer" placeholder="Reviewer name" autocomplete="off" aria-label="Reviewer name"></label>
+    <button class="icon-btn" id="theme-toggle" title="Switch theme" aria-label="Switch theme"><i data-lucide="moon"></i></button>
+  </div>
+</header>
+
+<div class="statusbar" id="statusbar">
+  <div class="seg" role="group" aria-label="Decision mode">
+    <button id="mode-live" class="on" aria-pressed="true">Live</button>
+    <button id="mode-replay" aria-pressed="false">Replay</button>
+  </div>
+  <input type="datetime-local" id="replay-at" class="replay-input" hidden aria-label="Replay decision time (Paris)">
+  <span class="sb-item"><span class="sb-k">Decision</span><span class="num" id="sb-decision">…</span></span>
+  <span class="sb-item"><span class="sb-k">Zone</span><span class="num" id="sb-zone">…</span></span>
+  <span class="sb-item"><span class="sb-k">Published until</span><span class="num" id="sb-published">…</span></span>
+  <span class="sb-item"><span class="sb-k">Forecast</span><span class="num" id="sb-model">…</span></span>
+  <span class="sb-spacer"></span>
+  <span class="health" id="sb-health"></span>
+</div>
+
+<main>
+  <section class="page" id="page-schedule" data-page="schedule">
+    <div class="grid3">
+      <!-- Left: request and what the agent understood -->
+      <aside class="col col-left">
+        <div class="card panel">
+          <div class="panel-h"><h2>Operator request</h2>
+            <select id="preset" aria-label="Preset requests"><option value="">Presets…</option></select>
+          </div>
+          <textarea id="request" rows="6" placeholder="Describe the jobs, their deadlines and any constraints"></textarea>
+          <div class="controls">
+            <label>Zone<select id="zone"></select></label>
+            <label>Idle GPU cost<span class="input-unit"><input id="idle" type="number" min="0" step="1" value="0"><span>€/h</span></span></label>
+          </div>
+          <div class="seg seg-risk" role="group" aria-label="Risk preference">
+            <button data-risk="Cheapest" class="on">Cheapest</button>
+            <button data-risk="Cheapest with buffer">With buffer</button>
+            <button data-risk="Safest (p90)">Safest p90</button>
+          </div>
+          <button class="btn primary wide" id="analyze"><i data-lucide="sparkles" class="hide-icon"></i><span>Analyze request</span></button>
+          <div class="running" id="running" hidden>
+            <span class="spinner"></span><span id="running-text">Agents working…</span><span class="num" id="running-s">0 s</span>
+          </div>
+          <div class="error-box" id="plan-error" hidden></div>
+        </div>
+
+        <div class="card panel" id="reply-card" hidden>
+          <div class="panel-h"><h2>Orchestrator</h2><span class="chip" id="reply-turns"></span></div>
+          <div class="reply" id="reply"></div>
+          <div class="followup">
+            <input id="followup" placeholder="Reply, e.g. Yes, proceed." autocomplete="off">
+            <button class="btn" id="send-followup">Send</button>
+          </div>
+        </div>
+
+        <div class="card panel">
+          <div class="panel-h"><h2>What the agent understood</h2><span class="chip" id="jobs-count">0 jobs</span></div>
+          <div id="jobs" class="jobs"><p class="empty">Analyze a request to see the jobs, constraints and deadlines the agents extracted. Every field stays editable.</p></div>
+        </div>
+      </aside>
+
+      <!-- Centre: market, schedule, options -->
+      <section class="col col-center">
+        <div class="summary" id="summary">
+          <div class="kpi"><span class="kpi-k">Expected saving vs run now</span><span class="kpi-v num" id="kpi-saving">—</span><span class="kpi-s" id="kpi-saving-s">no proposal yet</span></div>
+          <div class="kpi"><span class="kpi-k">Saving at the cautious edge (p90)</span><span class="kpi-v num" id="kpi-down">—</span><span class="kpi-s" id="kpi-down-s">if prices land high</span></div>
+          <div class="kpi"><span class="kpi-k">Expected energy cost</span><span class="kpi-v num" id="kpi-cost">—</span><span class="kpi-s" id="kpi-cost-s">across proposals</span></div>
+        </div>
+
+        <div class="card panel chart-card" id="chart-card">
+          <div class="panel-h">
+            <h2>Day-ahead price and schedule <span class="muted" id="chart-sub"></span></h2>
+            <div class="toolbar">
+              <div class="seg seg-small" id="ranges" role="group" aria-label="Range">
+                <button data-range="24">24h</button><button data-range="48">48h</button><button data-range="72" class="on">72h</button><button data-range="all">All</button>
+              </div>
+              <button class="icon-btn" id="expand" title="Expand chart" aria-label="Expand chart"><i data-lucide="maximize-2"></i></button>
+            </div>
+          </div>
+          <div class="legend" id="legend"></div>
+          <div id="chart" class="chart"></div>
+        </div>
+
+        <div class="card panel">
+          <div class="panel-h"><h2>Options</h2><div class="job-tabs" id="job-tabs"></div></div>
+          <div class="table-wrap"><table class="options" id="options"><tbody><tr><td class="empty">Options appear for each job once the scheduling agent has compared them.</td></tr></tbody></table></div>
+        </div>
+      </section>
+
+      <!-- Right: proposals and approval -->
+      <aside class="col col-right">
+        <div class="panel-h panel-h-out"><h2>Proposals</h2><span class="chip" id="proposals-count">0</span></div>
+        <div id="proposals" class="proposals"><div class="card panel empty">No proposal yet. The drafter writes one per job; nothing runs until a named reviewer approves it.</div></div>
+      </aside>
+    </div>
+
+    <footer class="card timeline" id="timeline">
+      <span class="tl-title">Agent run</span>
+      <div class="tl-steps" id="tl-steps"><span class="empty">The orchestrator's steps appear here: forecast agent → scheduling agent → risk critic → drafter.</span></div>
+      <div class="tl-meta" id="tl-meta"></div>
+    </footer>
+  </section>
+
+  <section class="page" id="page-review" data-page="review" hidden></section>
+  <section class="page" id="page-evidence" data-page="evidence" hidden></section>
+  <section class="page" id="page-zones" data-page="zones" hidden></section>
+</main>
+
+<div class="toast" id="toast" hidden></div>
+
+<script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"></script>
+<script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
+<script src="app.js"></script>
+<script src="pages.js"></script>
+</body>
+</html>
