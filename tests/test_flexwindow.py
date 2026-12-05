@@ -31,6 +31,21 @@ def make_grid(days: int = 45) -> pd.DataFrame:
     ).astype("float32")
 
 
+def make_prices(days: int = 45, zone: str = "FR") -> pd.DataFrame:
+    index = pd.date_range("2026-10-01", periods=days * 24, freq="1h", tz="UTC")
+    hours = np.arange(len(index))
+    price = (
+        150
+        + 60 * np.sin(2 * np.pi * (hours - 12) / 24)
+        + np.random.default_rng(2).normal(0, 3, len(index))
+    )
+    return pd.DataFrame({"zone": zone, "ts": index, "price": price})
+
+
+def make_store() -> MemoryStore:
+    return MemoryStore(make_grid(), make_prices())
+
+
 class FakeModel:
     """Seasonal-naive forecast with a symmetric band; records what history it saw."""
 
@@ -156,17 +171,20 @@ def test_backtest_never_sees_the_future():
 
 def _proposal(store, as_of):
     frame = store.grid
-    toolbox = Toolbox(store=store, model=FakeModel(), as_of=as_of, tracer=Tracer(client=None))
+    toolbox = Toolbox(
+        store=store, model=FakeModel(), as_of=as_of, tracer=Tracer(client=None), sub_model=None
+    )
     toolbox.compare_schedules(
         duration_hours=3, power_kw=50, deadline=(as_of + pd.Timedelta(hours=30)).isoformat()
     )
-    toolbox.submit_proposal("Recommended", "test")
+    toolbox.review_plan("Cheapest")
+    toolbox.draft_proposal("Cheapest", "test", user_confirmed_risk=True)
     assert frame is store.grid
     return toolbox.proposal
 
 
 def test_approval_gate_executes_once():
-    store = MemoryStore(make_grid())
+    store = make_store()
     as_of = store.grid.index[-72]
     proposal = _proposal(store, as_of)
     with pytest.raises(ApprovalError):
@@ -182,7 +200,7 @@ def test_approval_gate_executes_once():
 
 
 def test_stale_proposal_expires_instead_of_executing():
-    store = MemoryStore(make_grid())
+    store = make_store()
     as_of = store.grid.index[-72]
     proposal = _proposal(store, as_of)
     with pytest.raises(ApprovalError):
@@ -214,12 +232,13 @@ class ScriptedLLM:
 
 def test_agent_proposes_but_cannot_execute():
     assert {t["function"]["name"] for t in TOOLS} == {
-        "get_grid_status",
-        "query_clickhouse",
+        "forecast_prices",
         "compare_schedules",
-        "submit_proposal",
+        "ask_energy_analyst",
+        "review_plan",
+        "draft_proposal",
     }
-    store = MemoryStore(make_grid())
+    store = make_store()
     as_of = store.grid.index[-72]
     deadline = (
         (as_of + pd.Timedelta(hours=30)).tz_convert("Europe/Paris").strftime("%Y-%m-%dT%H:%M")
@@ -236,31 +255,39 @@ def test_agent_proposes_but_cannot_execute():
                     )
                 ],
             ),
-            ("", [_call("b", "submit_proposal", {"option": "Not an option", "rationale": "x"})]),
+            ("", [_call("b", "draft_proposal", {"option": "Not an option", "rationale": "x"})]),
+            ("", [_call("c", "review_plan", {"option": "Cheapest"})]),
             (
                 "",
                 [
                     _call(
-                        "c",
-                        "submit_proposal",
-                        {"option": "Recommended", "rationale": "cleanest window"},
+                        "d",
+                        "draft_proposal",
+                        {
+                            "option": "Cheapest",
+                            "rationale": "cheapest window",
+                            "user_confirmed_risk": True,
+                        },
                     )
                 ],
             ),
             ("Proposed the 4 h window; awaiting approval.", None),
         ]
     )
-    toolbox = Toolbox(store=store, model=FakeModel(), as_of=as_of, tracer=Tracer(client=None))
+    toolbox = Toolbox(
+        store=store, model=FakeModel(), as_of=as_of, tracer=Tracer(client=None), sub_model=None
+    )
     turn = run_agent(
         [{"role": "user", "content": "plan it"}], toolbox, llm_factory=lambda: nullcontext(llm)
     )
-    assert [e["ok"] for e in turn.tool_log] == [True, False, True]
+    assert [e["ok"] for e in turn.tool_log] == [True, False, True, True]
     assert "Unknown option" in turn.tool_log[1]["result"]["error"]
     assert store.status(toolbox.proposal.proposal_id) == "proposed"
     assert store.scheduled == []
     assert turn.reply.startswith("Proposed")
     tool_messages = [m for m in llm.requests[-1]["messages"] if m["role"] == "tool"]
-    assert len(tool_messages) == 3
+    assert len(tool_messages) == 4
+    assert turn.cost_usd > 0  # tokens are priced per call
 
 
 class RecordingClient:
@@ -313,3 +340,76 @@ def test_real_timestral_with_calendar_covariates():
     )
     assert 0.5 in forecast.levels and 0.1 in forecast.levels and 0.9 in forecast.levels
     assert (forecast.q(0.9) >= forecast.q(0.1)).all()
+
+
+def test_publication_horizon_follows_the_noon_auction():
+    from aot.store import publication_horizon
+
+    before = pd.Timestamp("2026-12-05 11:00", tz="Europe/Paris")
+    after = pd.Timestamp("2026-12-05 14:00", tz="Europe/Paris")
+    assert publication_horizon(before) == pd.Timestamp("2026-12-06 00:00", tz="Europe/Paris")
+    assert publication_horizon(after) == pd.Timestamp("2026-12-07 00:00", tz="Europe/Paris")
+
+
+def test_price_path_uses_published_hours_then_timestral():
+    from aot.prices import price_path
+
+    store = make_store()
+    as_of = pd.Timestamp("2026-10-20 15:00", tz="Europe/Paris").tz_convert("UTC")
+    published = store.price_series("FR", published_by=as_of)
+    assert published.index[-1] == pd.Timestamp("2026-10-21 23:00", tz="Europe/Paris")
+    model = FakeModel()
+    path, timestral = price_path(published, as_of, as_of + pd.Timedelta(hours=72), model)
+    assert path.index[0] == as_of and len(path.index) == 72
+    assert path.known_steps == 33  # 15:00 today to 23:00 tomorrow, Paris time
+    known = path.quantiles.iloc[: path.known_steps]
+    assert (known.max(axis=1) == known.min(axis=1)).all()  # published hours carry no range
+    assert model.seen_last == [published.index[-1]]  # Timestral saw only published prices
+    assert timestral.series == "price:FR" and timestral.index[0] == path.index[33]
+
+
+def test_published_only_option_appears_when_the_window_outlasts_published_prices():
+    store = make_store()
+    as_of = pd.Timestamp("2026-10-20 15:00", tz="Europe/Paris").tz_convert("UTC")
+    toolbox = Toolbox(
+        store=store, model=FakeModel(), as_of=as_of, tracer=Tracer(client=None), sub_model=None
+    )
+    result = toolbox.compare_schedules(
+        duration_hours=6, power_kw=100, deadline=(as_of + pd.Timedelta(hours=70)).isoformat()
+    )
+    labels = [o["option"] for o in result["options"]]
+    assert {"Run now", "Published prices only", "Cheapest", "Safest (p90)"} <= set(labels)
+    assert result["published_hours"] == 33
+    review = toolbox.review_plan("Cheapest")
+    assert review["verdict"] in {"ok", "ask_human"} and "relative_spread" in review
+    draft = toolbox.draft_proposal("Cheapest", "test", user_confirmed_risk=True)
+    assert draft["job_spec"].startswith("# flexible job") and "sbatch --begin=" in draft["job_spec"]
+    assert store.status(draft["proposal_id"]) == "proposed"
+
+
+def test_dependent_job_starts_after_the_drafted_one_and_avoids_the_demo():
+    store = make_store()
+    as_of = pd.Timestamp("2026-10-20 15:00", tz="Europe/Paris").tz_convert("UTC")
+    toolbox = Toolbox(
+        store=store, model=FakeModel(), as_of=as_of, tracer=Tracer(client=None), sub_model=None
+    )
+    deadline = (as_of + pd.Timedelta(hours=70)).isoformat()
+    demo = {
+        "start": (as_of + pd.Timedelta(hours=40)).isoformat(),
+        "end": (as_of + pd.Timedelta(hours=44)).isoformat(),
+    }
+    room = (as_of + pd.Timedelta(hours=66)).isoformat()  # leaves 4 h for the evaluation
+    toolbox.compare_schedules(12, 300, room, name="training", max_chunks=3, blackouts=[demo])
+    toolbox.review_plan("Cheapest")
+    toolbox.draft_proposal("Cheapest", "train", user_confirmed_risk=True)
+    with pytest.raises(ValueError, match="not been drafted"):
+        toolbox.compare_schedules(4, 300, deadline, name="evaluation", after="nope")
+    toolbox.compare_schedules(
+        4, 300, deadline, name="evaluation", after="training", blackouts=[demo]
+    )
+    review = toolbox.review_plan("Cheapest")
+    assert review["dependency_respected"] and review["blackouts_respected"]
+    toolbox.draft_proposal("Cheapest", "eval", user_confirmed_risk=True)
+    training_end = max(toolbox.drafted["training"].slots)
+    assert min(toolbox.drafted["evaluation"].slots) > training_end
+    assert len(toolbox.proposals) == 2

@@ -10,6 +10,8 @@ human approval. Make its value measurable against a strong simple policy.
 
 ## Start with these files
 
+**All ideas on one page: [shortlist](00-shortlist.md).**
+
 | File | What it helps us decide |
 | --- | --- |
 | [Frontier systems](01-frontier-systems.md) | What existing research and deployed systems actually demonstrate |
@@ -22,6 +24,10 @@ human approval. Make its value measurable against a strong simple policy.
 | [Annotated sources](08-sources.md) | Primary papers, official documentation and producer datasets |
 | [Decision intelligence and FutureTwin](09-decision-intelligence-and-futuretwin.md) | WhatIf-Bench, commercial precedents and a worked comparison of three actions |
 | [Game plan for Saturday](10-game-plan.md) | The selected project, pitch, demo script, schedule, judge questions and fallbacks |
+| [Candidate list, 4 December](11-candidate-list.md) | The reopened choice: trends, what labs need, nine candidates scored, and a price check |
+| [Idea bank](12-idea-bank.md) | The wide list: six ways an agent can act on a forecast, about 20 ideas, with live data checked |
+| [Worldwide trends](13-world-trends.md) | What all frontier labs and the wider field are doing, and five ideas or features it suggests |
+| [Official brief, 5 December](14-event-brief.md) | The organizers' tracks, rules, judging rubric, schedule and submission requirements |
 | [Local pilot findings](evidence/pilot-readout.md) | What we measured locally, including weaknesses |
 | [Decision log](decision-log.md) | Choices we have made and the evidence that could change them |
 | [Idea template](idea-template.md) | A consistent way to add future ideas |

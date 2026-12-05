@@ -55,6 +55,20 @@ forecast, planner, backtest, store, approval gate, agent and UI. Mistral, ClickH
 and Langfuse calls are untested against live services until credentials exist. Policy
 on pre-built code is an open question for the organizers.
 
+## 5 December 2026
+
+**D09 Official tracks and rules received.** The kickoff slides give five tracks plus an
+open one, a 100-point rubric and a 16:00 hard stop ([brief](14-event-brief.md)). Code
+written before the event is allowed with disclosure, which resolves D08's open question.
+**Proposed (team to confirm):** keep GridFlex, in the plant-room spirit (Track 3) or as
+an open-track project. The kit already covers forecast quality and decision. The day
+goes to the points it lacks: multi-agent design, a scored evaluation with cost per run,
+and ClickHouse at scale (10+ European price zones, SQL baselines, stored forecasts).
+Add a live holdout by forecasting tomorrow's prices before the noon auction.
+**What would change this:** a mentor ruling that the Texas data is required for
+Track 3 and that an open-track energy project is out of scope, or a team that prefers
+Track 2 (the best official alternative). [Comparison](00-shortlist.md#the-official-tracks-against-our-ideas-added-5-december)
+
 ## Next experiments in priority order
 
 | ID | Hypothesis | Smallest useful test | Decision it informs |

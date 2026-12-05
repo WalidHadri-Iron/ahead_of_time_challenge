@@ -23,6 +23,8 @@ class ForecastResult:
     issued_at: pd.Timestamp  # decision time: only data strictly before it was used
     context_hours: int = 0
     covariates: list[str] = field(default_factory=list)
+    series: str = ""  # e.g. "price:FR" or "co2:FR"
+    known_steps: int = 0  # leading steps that are published values, not forecasts
 
     @property
     def index(self) -> pd.DatetimeIndex:

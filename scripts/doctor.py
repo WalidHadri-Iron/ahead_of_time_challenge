@@ -89,7 +89,7 @@ def main() -> int:
         except Exception as exc:
             failures += 1
             console.print(f"Timestral cache: FAIL ({type(exc).__name__})")
-            console.print("Cache weights with: uv run python -m scripts.demo --download-model")
+            console.print("Cache weights: uv run python -m scripts.grid backtest --download-model")
 
     for service, keys in REQUIRED.items():
         missing = [key for key in keys if not os.getenv(key, "").strip()]

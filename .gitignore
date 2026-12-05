@@ -15,3 +15,9 @@ artifacts/*
 .cache/
 *.log
 .DS_Store
+
+# Organizer slides: contain venue Wi-Fi passwords and pages marked confidential
+[[]Main[]] Ahead of Time Hackathon Slides.pdf
+
+# Local secrets
+api_keys.txt

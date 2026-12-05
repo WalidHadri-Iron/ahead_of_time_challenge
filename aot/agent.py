@@ -1,14 +1,20 @@
-"""FlexWindow agent: Mistral Large 4 plans a flexible job with bounded tools, then proposes.
+"""GridFlex agents: a Mistral Large 4 orchestrator hands work to a small team.
 
-The model never receives an approve/execute tool. Its tools read grid data, forecast with
-Timestral through the planner, and write one *proposed* decision. Every run is a Langfuse
-trace with one generation per model call and one span per tool call.
+  orchestrator (Mistral Large 4)  reads the request, asks for missing facts, plans the steps
+    ├─ energy analyst (small Mistral)  answers market questions with read-only ClickHouse SQL
+    ├─ forecast agent               published day-ahead prices + Timestral for later hours
+    ├─ scheduling agent             exact optimizer: run now, habit, published-only, cheapest,
+    │                               balanced, safest (p90); jobs can follow one another
+    ├─ risk critic                  checks range, deadline and job order; stops and asks a human
+    └─ drafter                      writes the proposal and a job spec; nothing is executed
+
+No agent has an approve or execute tool. Every run is one Langfuse trace: an agent span per
+helper, a generation per model call (tokens and cost) and a span per tool call.
 """
 
 from __future__ import annotations
 
 import json
-import math
 import os
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -19,111 +25,174 @@ import pandas as pd
 from aot import TIMEZONE
 from aot.forecasting import ForecastResult, TimestralModel
 from aot.planning import Blackout, Job, Plan, compare_plans
+from aot.prices import price_path
 from aot.store import Proposal
 from aot.tracing import Tracer
 
-MAX_STEPS = 8
+MAX_STEPS = 12
+SUB_STEPS = 4
 MAX_HORIZON_HOURS = 96
+DEFAULT_HORIZON_HOURS = 72
+DEFAULT_SUB_MODEL = "mistral-small-latest"
+# USD per million tokens (input, output). Assumed list prices; override with MISTRAL_PRICES,
+# a JSON object such as {"mistral-large": [2, 6]} keyed by model-name prefix.
+DEFAULT_PRICES = {
+    "mistral-large": (2.0, 6.0),
+    "mistral-medium": (0.4, 2.0),
+    "mistral-small": (0.1, 0.3),
+}
 
-SYSTEM_PROMPT = """You are FlexWindow, an operations agent. You schedule flexible electricity \
-loads in France (compute jobs, batch processing, EV charging) into the hours when the national \
-grid's carbon intensity is forecast to be lowest, and you hand the plan to a human for approval.
+ORCHESTRATOR_PROMPT = """You are GridFlex, the orchestrator of a small team of agents. You \
+schedule flexible AI computing work (training, fine-tuning, batch inference) into the hours \
+when European day-ahead power is forecast to be cheapest, and you hand the plan to a human.
 
-Current time: {now} (Europe/Paris). Latest observed grid hour: {last_observed}.
+Current time: {now} (Europe/Paris). Day-ahead prices are published up to {published} for {zone}. \
+Zones in the database: {zones}.
+
+Your team, called as tools:
+- forecast_prices: the forecast agent. Published prices for hours already known, Timestral for \
+the hours after them, stored in ClickHouse.
+- compare_schedules: the scheduling agent. Feasible options for one job with expected price \
+and p90 range.
+- ask_energy_analyst: the energy analyst, with read-only SQL over the market history. Use it \
+only when context would change the decision (for example how volatile prices have been lately).
+- review_plan: the risk critic. Always call it on the option you intend to propose.
+- draft_proposal: the drafter. Records the proposal for human approval; it executes nothing.
 
 How you work:
-1. You need the job's duration in hours, its power in kW and its deadline. Earliest start \
-defaults to now. If duration, power or deadline is missing, ask one short question \
-instead of guessing.
-2. Call compare_schedules. It forecasts carbon intensity with Timestral and compares: running \
-now, the usual 01:00 night slot, the forecast-optimal plan and a cautious plan optimized on the \
-pessimistic p90 forecast.
-3. Use get_grid_status or query_clickhouse only when context would change your recommendation.
-4. Call submit_proposal with exactly one option label and a one- or two-sentence rationale \
-based on the numbers.
-5. Reply in at most five short lines: the recommended window in Paris time, expected saving \
-versus running now (kg and %), the uncertainty, and that it awaits human approval.
+1. For each job you need its duration in hours, its power in kW and its deadline; earliest \
+start defaults to now and the zone to FR. If one is missing, ask one short question and stop. \
+If the power is not given, assume 100 kW and say so.
+2. Turn every constraint in the request into tool arguments: deadline, pauses allowed \
+(max_chunks; 1 means it must not be interrupted), periods the job must avoid (blackouts, such \
+as a customer demo when the GPUs must stay free).
+3. Call forecast_prices once, then plan the jobs one at a time in dependency order: \
+compare_schedules, review_plan, draft_proposal, then the next job. When a job must run after \
+another, pass after=<that job's name> so it starts once the drafted job ends, \
+and give the earlier job a deadline that leaves room for the later one (its deadline minus the \
+later job's duration).
+4. Choose an option. Default to "Cheapest". Prefer "Safest (p90)" when it costs under 2% more \
+in expectation. Prefer "Balanced" when it costs under 1% more than "Cheapest" or when the \
+user stresses the deadline: it finishes earlier and leaves room for jobs that follow. \
+If the user states a carbon preference, use the expected gCO2/kWh column. \
+If nothing beats "Run now" by 2%, \
+choose "Run now".
+5. Call review_plan on that option. If the verdict is "ask_human", tell the user the critic's \
+concern in one sentence, ask whether to proceed, and stop. Only when the user has confirmed, \
+call draft_proposal with user_confirmed_risk set to true.
+6. Call draft_proposal. When every job is drafted, reply in at most eight short lines: each \
+job's window in Paris time, its expected cost and p90, the saving versus running now and versus \
+"Published prices only" when it exists, the critic's verdict, and that the plan awaits human \
+approval.
 
 Rules: you cannot approve or execute anything; never say the job is scheduled. Every number \
-must come from a tool result. Figures are modeled average grid intensity from RTE éCO2mix, \
-not verified emissions avoided. If no option saves at least 2% versus running now, propose \
-"Run now" because it is simpler. Prefer "Cautious (p90)" when it costs under 1% more in \
-expectation than "Recommended" but is clearly safer at p90."""
+must come from a tool result. Prices are wholesale day-ahead prices, not a site's full tariff."""
+
+DATA_AGENT_PROMPT = """You are the GridFlex energy analyst. Answer the question with read-only \
+ClickHouse SQL, then reply in at most four lines with the numbers and the SQL idea.
+Tables: prices_hourly(zone, ts DateTime('UTC'), price Float32 EUR/MWh) — use FINAL; \
+grid_hourly(ts, co2 gCO2/kWh, load_mw, load_fc_j1_mw) for France; \
+forecasts(forecast_id, series, issued_at, model, ts, quantile, value). \
+Use toTimezone(ts, 'Europe/Paris') for local hours. Only use rows with ts < '{cutoff}'. \
+Keep results under 50 rows."""
+
+CRITIC_PROMPT = """You are the GridFlex critic. Given the plan's checks as JSON, write at most \
+two sentences for the operator: the main risk and whether it is acceptable. Use only the \
+numbers given."""
+
+
+def _tool(name: str, description: str, properties: dict, required: list[str]) -> dict:
+    return {
+        "type": "function",
+        "function": {
+            "name": name,
+            "description": description,
+            "parameters": {"type": "object", "properties": properties, "required": required},
+        },
+    }
+
+
+_JOB_PROPERTIES = {
+    "name": {"type": "string"},
+    "duration_hours": {"type": "integer", "minimum": 1, "maximum": 72},
+    "power_kw": {"type": "number", "exclusiveMinimum": 0},
+    "earliest_start": {"type": "string", "description": "ISO time in Paris time, or 'now'"},
+    "deadline": {"type": "string", "description": "Must finish by (ISO, Paris time)"},
+    "max_chunks": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 8,
+        "description": "Most separate runs; 1 = must run without interruption",
+    },
+    "blackouts": {
+        "type": "array",
+        "description": "Periods when the job must not run, e.g. a reserved demo slot",
+        "items": {
+            "type": "object",
+            "properties": {"start": {"type": "string"}, "end": {"type": "string"}},
+            "required": ["start", "end"],
+        },
+    },
+    "zone": {"type": "string", "description": "Bidding zone, default FR"},
+    "after": {
+        "type": "string",
+        "description": "Name of an already drafted job that must finish before this one starts",
+    },
+}
 
 TOOLS = [
-    {
-        "type": "function",
-        "function": {
-            "name": "get_grid_status",
-            "description": "Latest observed French grid carbon intensity, the last 24 hours and "
-            "the typical hourly profile (Paris time) over the last 28 days.",
-            "parameters": {"type": "object", "properties": {}},
+    _tool(
+        "forecast_prices",
+        "Forecast agent: day-ahead prices for the zone up to the deadline. Published hours are "
+        "used as they are; Timestral forecasts the rest, with quantiles. Stored in ClickHouse.",
+        {
+            "zone": {"type": "string", "description": "Bidding zone, default FR"},
+            "deadline": {"type": "string", "description": "Last hour needed (ISO, Paris time)"},
         },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "query_clickhouse",
-            "description": "Run one read-only ClickHouse SQL query. Table grid_hourly(ts "
-            "DateTime('UTC'), co2 gCO2/kWh, load_mw, load_fc_j1_mw RTE day-ahead load forecast). "
-            "Also decision_events and proposals. Max 200 rows. Use toTimezone(ts, 'Europe/Paris').",
-            "parameters": {
-                "type": "object",
-                "properties": {"sql": {"type": "string"}},
-                "required": ["sql"],
+        [],
+    ),
+    _tool(
+        "compare_schedules",
+        "Planner: feasible schedules for the job with expected cost, p90 range and carbon.",
+        _JOB_PROPERTIES,
+        ["duration_hours", "power_kw", "deadline"],
+    ),
+    _tool(
+        "ask_energy_analyst",
+        "Energy analyst: answers a market-context question with read-only SQL over ClickHouse.",
+        {"question": {"type": "string"}},
+        ["question"],
+    ),
+    _tool(
+        "review_plan",
+        "Critic: checks one option's price range, forecast share and deadline buffer. Returns "
+        "'ok' or 'ask_human' with a question for the user.",
+        {"option": {"type": "string", "description": "Exact option label"}},
+        ["option"],
+    ),
+    _tool(
+        "draft_proposal",
+        "Drafter: records one reviewed option for human approval and drafts the job spec. "
+        "This does not schedule anything.",
+        {
+            "option": {"type": "string", "description": "Exact option label"},
+            "rationale": {"type": "string"},
+            "user_confirmed_risk": {
+                "type": "boolean",
+                "description": "True only if the user confirmed after the critic asked",
             },
         },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "compare_schedules",
-            "description": "Forecast grid carbon intensity with Timestral and compare feasible "
-            "schedules for the job. Times are ISO 8601 in Paris time, or 'now'.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "name": {"type": "string"},
-                    "duration_hours": {"type": "integer", "minimum": 1, "maximum": 72},
-                    "power_kw": {"type": "number", "exclusiveMinimum": 0},
-                    "earliest_start": {"type": "string", "description": "ISO time or 'now'"},
-                    "deadline": {"type": "string", "description": "Must finish by (ISO)"},
-                    "max_chunks": {
-                        "type": "integer",
-                        "minimum": 1,
-                        "maximum": 8,
-                        "description": "1 = must run continuously",
-                    },
-                    "blackouts": {
-                        "type": "array",
-                        "description": "Periods when the job must not run",
-                        "items": {
-                            "type": "object",
-                            "properties": {"start": {"type": "string"}, "end": {"type": "string"}},
-                            "required": ["start", "end"],
-                        },
-                    },
-                },
-                "required": ["duration_hours", "power_kw", "deadline"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "submit_proposal",
-            "description": "Submit one option from the latest compare_schedules result for "
-            "human approval. This does not schedule anything.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "option": {"type": "string", "description": "Exact option label"},
-                    "rationale": {"type": "string"},
-                },
-                "required": ["option", "rationale"],
-            },
-        },
-    },
+        ["option", "rationale"],
+    ),
+]
+
+DATA_TOOLS = [
+    _tool(
+        "query_clickhouse",
+        "Run one read-only ClickHouse SQL statement. At most 200 rows.",
+        {"sql": {"type": "string"}},
+        ["sql"],
+    )
 ]
 
 
@@ -135,44 +204,141 @@ def parse_time(value: str, now: pd.Timestamp) -> datetime:
     return ts.tz_convert("UTC").to_pydatetime()
 
 
+def token_cost(model: str, input_tokens: int, output_tokens: int) -> dict:
+    prices = dict(DEFAULT_PRICES)
+    if os.getenv("MISTRAL_PRICES"):
+        prices.update({k: tuple(v) for k, v in json.loads(os.environ["MISTRAL_PRICES"]).items()})
+    rate = next((v for k, v in prices.items() if model.startswith(k)), (0.0, 0.0))
+    cost_in, cost_out = input_tokens * rate[0] / 1e6, output_tokens * rate[1] / 1e6
+    return {"input": cost_in, "output": cost_out, "total": cost_in + cost_out}
+
+
+def _paris(ts) -> str:
+    return pd.Timestamp(ts).tz_convert(TIMEZONE).strftime("%a %d %b %H:%M")
+
+
 @dataclass
 class Toolbox:
-    """Tool implementations bound to one decision time (`as_of`)."""
+    """The helpers' tools, bound to one decision time (`as_of`)."""
 
     store: object
     model: TimestralModel
     as_of: pd.Timestamp
     tracer: Tracer = field(default_factory=Tracer)
-    forecast: ForecastResult | None = None
+    llm: object | None = None  # chat client for sub-agents; set by run_agent
+    sub_model: str | None = field(
+        default_factory=lambda: os.getenv("MISTRAL_SUB_MODEL", DEFAULT_SUB_MODEL)
+    )
+    forecast: ForecastResult | None = None  # the price path: published + Timestral
+    timestral: ForecastResult | None = None
     forecast_id: str = ""
+    zone: str = "FR"
     job: Job | None = None
     plans: list[Plan] = field(default_factory=list)
+    reviews: dict = field(default_factory=dict)
     proposal: Proposal | None = None
+    proposals: list[Proposal] = field(default_factory=list)  # every job drafted this session
+    drafted: dict = field(default_factory=dict)  # job name -> chosen Plan, for dependencies
+    after: str = ""  # the job the current one must follow
+    job_spec: str = ""
     trace_id: str = ""
+    usage: list[dict] = field(default_factory=list)
 
-    def frame(self) -> pd.DataFrame:
-        return self.store.grid_frame(before=self.as_of)
+    @property
+    def replay(self) -> bool:
+        return self.as_of < pd.Timestamp.now(tz="UTC") - pd.Timedelta(hours=2)
 
-    def get_grid_status(self) -> dict:
-        co2 = self.frame()["co2"].dropna()
-        last24 = co2.iloc[-24:]
-        recent = co2.iloc[-28 * 24 :]
-        profile = recent.groupby(recent.index.tz_convert(TIMEZONE).hour).mean().round(1)
-        return {
-            "latest_hour_paris": co2.index[-1].tz_convert(TIMEZONE).strftime("%a %d %b %H:00"),
-            "latest_g_per_kwh": round(float(co2.iloc[-1]), 1),
-            "last_24h": {
-                "min": round(float(last24.min()), 1),
-                "mean": round(float(last24.mean()), 1),
-                "max": round(float(last24.max()), 1),
-            },
-            "typical_by_paris_hour_28d": {int(h): float(v) for h, v in profile.items()},
+    @property
+    def cost_usd(self) -> float:
+        return float(sum(u["cost"]["total"] for u in self.usage))
+
+    def chat(self, name: str, model: str, messages: list, tools=None, max_tokens: int = 800):
+        """One traced model call with tokens and cost."""
+        kwargs = {
+            "model": model,
+            "messages": messages,
+            "temperature": 0.2,
+            "max_tokens": max_tokens,
         }
+        if tools:
+            kwargs.update(tools=tools, tool_choice="auto", parallel_tool_calls=False)
+        with self.tracer.observe(name, as_type="generation", model=model, input=messages) as gen:
+            response = self.llm.chat.complete(**kwargs)
+            message = response.choices[0].message
+            usage = getattr(response, "usage", None)
+            tokens_in = getattr(usage, "prompt_tokens", 0) or 0
+            tokens_out = getattr(usage, "completion_tokens", 0) or 0
+            cost = token_cost(model, tokens_in, tokens_out)
+            self.usage.append(
+                {
+                    "call": name,
+                    "model": model,
+                    "input": tokens_in,
+                    "output": tokens_out,
+                    "cost": cost,
+                }
+            )
+            gen.update(
+                output={
+                    "content": message.content,
+                    "tool_calls": [
+                        {"name": t.function.name, "arguments": t.function.arguments}
+                        for t in (message.tool_calls or [])
+                    ],
+                },
+                usage_details={"input": tokens_in, "output": tokens_out},
+                cost_details={"input": cost["input"], "output": cost["output"]},
+            )
+        return message
 
-    def query_clickhouse(self, sql: str) -> dict:
-        frame = self.store.run_readonly_sql(sql)
-        return {"rows": json.loads(frame.head(200).to_json(orient="records", date_format="iso"))}
+    # Forecast agent ------------------------------------------------------------------
+    def forecast_prices(self, zone: str = "FR", deadline: str = "") -> dict:
+        zone = zone or self.zone
+        end = (
+            pd.Timestamp(parse_time(deadline, self.as_of))
+            if deadline
+            else self.as_of + pd.Timedelta(hours=DEFAULT_HORIZON_HOURS)
+        )
+        end = min(end, self.as_of + pd.Timedelta(hours=MAX_HORIZON_HOURS))
+        with self.tracer.observe(
+            "forecast-agent", as_type="agent", input={"zone": zone, "until": end.isoformat()}
+        ) as span:
+            published = self.store.price_series(zone, published_by=self.as_of)
+            if published.dropna().empty:
+                raise ValueError(f"No prices for zone {zone!r}; try one of {self.store.zones()}")
+            with self.tracer.observe("timestral-forecast", as_type="tool") as obs:
+                path, timestral = price_path(published, self.as_of, end, self.model, zone)
+                self.forecast_id = self.store.save_forecast(timestral) if timestral else ""
+                obs.update(output={"forecast_id": self.forecast_id, "model": self.model.model_id})
+            self.forecast, self.timestral, self.zone = path, timestral, zone
+            known = path.known_steps
+            daily = (
+                path.quantiles.iloc[known:]
+                .groupby(path.index[known:].tz_convert(TIMEZONE).date)
+                .mean()
+            )
+            result = {
+                "zone": zone,
+                "forecast_id": self.forecast_id,
+                "model": self.model.model_id if timestral else "published prices only",
+                "published_until_paris": _paris(path.index[known - 1]) if known else None,
+                "published_hours": known,
+                "forecast_hours": len(path.index) - known,
+                "published_min_max": [
+                    round(float(path.median.iloc[:known].min()), 1),
+                    round(float(path.median.iloc[:known].max()), 1),
+                ]
+                if known
+                else None,
+                "forecast_daily_mean_p10_p50_p90": {
+                    str(day): [round(float(row[c]), 1) for c in (0.1, 0.5, 0.9) if c in row]
+                    for day, row in daily.iterrows()
+                },
+            }
+            span.update(output=result)
+        return result
 
+    # Planner -------------------------------------------------------------------------
     def compare_schedules(
         self,
         duration_hours: int,
@@ -182,8 +348,47 @@ class Toolbox:
         name: str = "flexible job",
         max_chunks: int = 1,
         blackouts: list[dict] | None = None,
+        zone: str = "",
+        after: str = "",
+    ) -> dict:
+        with self.tracer.observe(
+            "scheduling-agent", as_type="agent", input={"job": name, "after": after}
+        ) as span:
+            result = self._compare(
+                duration_hours,
+                power_kw,
+                deadline,
+                earliest_start,
+                name,
+                max_chunks,
+                blackouts,
+                zone,
+                after,
+            )
+            span.update(output={"options": [o["option"] for o in result["options"]]})
+        return result
+
+    def _compare(
+        self,
+        duration_hours,
+        power_kw,
+        deadline,
+        earliest_start,
+        name,
+        max_chunks,
+        blackouts,
+        zone,
+        after,
     ) -> dict:
         start = max(parse_time(earliest_start, self.as_of), self.as_of.to_pydatetime())
+        if after:
+            if after not in self.drafted:
+                raise ValueError(
+                    f"{after!r} has not been drafted yet; draft it first. Drafted: "
+                    f"{list(self.drafted)}"
+                )
+            previous_end = max(self.drafted[after].slots) + pd.Timedelta(hours=1)
+            start = max(start, previous_end.to_pydatetime())
         end = parse_time(deadline, self.as_of)
         job = Job(
             name=name,
@@ -199,70 +404,243 @@ class Toolbox:
                 for b in blackouts or []
             ],
         )
-        needed = math.ceil((pd.Timestamp(end) - self.as_of) / pd.Timedelta(hours=1))
-        horizon = int(min(max(needed, duration_hours), MAX_HORIZON_HOURS))
-        history = self.frame()["co2"]
-        with self.tracer.observe(
-            "timestral-forecast", as_type="tool", input={"horizon": horizon}
-        ) as obs:
-            self.forecast = self.model.forecast(history, horizon)
-            self.forecast_id = self.store.save_forecast(self.forecast)
-            obs.update(output={"forecast_id": self.forecast_id, "model": self.model.model_id})
-        self.job, self.plans = job, compare_plans(job, self.forecast)
-        run_now = next(p.expected_kg for p in self.plans if p.policy == "run_now")
-        notes = []
-        if needed > MAX_HORIZON_HOURS:
-            notes.append(
-                f"Deadline is beyond the {MAX_HORIZON_HOURS}h forecast; "
-                "only hours inside it were considered."
-            )
+        zone = zone or self.zone
+        covers = self.forecast is not None and self.forecast.index[-1] + pd.Timedelta(
+            hours=1
+        ) >= min(pd.Timestamp(end), self.as_of + pd.Timedelta(hours=MAX_HORIZON_HOURS))
+        if not covers or zone != self.zone:
+            self.forecast_prices(zone, deadline)
+        plans = compare_plans(job, self.forecast, signal="price")
+        self._add_carbon(plans)
+        self.job, self.plans, self.reviews, self.after = job, plans, {}, after
+        run_now = next(p.expected_total for p in plans if p.policy == "run_now")
+        notes = [f"Starts after {after} ends ({_paris(start)})."] if after else []
+        if pd.Timestamp(end) > self.as_of + pd.Timedelta(hours=MAX_HORIZON_HOURS):
+            notes.append(f"Deadline beyond {MAX_HORIZON_HOURS} h: only hours inside it were used.")
         return {
+            "zone": self.zone,
             "forecast_id": self.forecast_id,
-            "model": self.model.model_id,
-            "options": [p.as_row(baseline_kg=run_now) for p in self.plans],
-            "forecast_preview_paris": _preview(self.forecast, job),
+            "published_hours": self.forecast.known_steps,
+            "forecast_hours": len(self.forecast.index) - self.forecast.known_steps,
+            "options": [p.as_row(baseline_kg=run_now) for p in plans],
             "notes": notes,
         }
 
-    def submit_proposal(self, option: str, rationale: str) -> dict:
+    def _add_carbon(self, plans: list[Plan]) -> None:
+        """Expected French grid carbon over each plan's hours, as a secondary column."""
+        if self.zone != "FR":
+            return
+        try:
+            co2 = self.store.grid_frame(before=self.as_of)["co2"]
+            index = self.forecast.index
+            horizon = int((index[-1] - co2.dropna().index[-1]) / pd.Timedelta(hours=1))
+            if horizon < 1:
+                return
+            path = self.model.forecast(co2, horizon).median.reindex(index)
+            path = path.fillna(co2.reindex(index))
+            for plan in plans:
+                value = path.reindex(plan.slots).mean()
+                if np.isfinite(value):
+                    plan.extra["expected gCO2/kWh"] = round(float(value), 1)
+        except Exception:  # carbon is optional context; never block the plan on it
+            return
+
+    # Data agent ----------------------------------------------------------------------
+    def ask_energy_analyst(self, question: str) -> dict:
+        if self.llm is None or not self.sub_model:
+            raise ValueError("The energy analyst needs a Mistral model")
+        if self.replay:
+            raise ValueError(
+                "The energy analyst is off in replay mode, so it cannot read the future"
+            )
+        with self.tracer.observe("energy-analyst", as_type="agent", input=question) as span:
+            messages = [
+                {
+                    "role": "system",
+                    "content": DATA_AGENT_PROMPT.format(
+                        cutoff=self.as_of.strftime("%Y-%m-%d %H:%M:%S")
+                    ),
+                },
+                {"role": "user", "content": question},
+            ]
+            queries, answer = [], ""
+            for _ in range(SUB_STEPS):
+                message = self.chat(
+                    "energy-analyst-chat", self.sub_model, messages, DATA_TOOLS, 500
+                )
+                calls = message.tool_calls or []
+                if not calls:
+                    answer = (
+                        message.content
+                        if isinstance(message.content, str)
+                        else str(message.content)
+                    )
+                    break
+                messages.append(_assistant_message(message))
+                for call in calls:
+                    args = _arguments(call.function.arguments)
+                    with self.tracer.observe(
+                        "tool:query_clickhouse", as_type="tool", input=args
+                    ) as t:
+                        try:
+                            frame = self.store.run_readonly_sql(args.get("sql", ""))
+                            result = {
+                                "rows": json.loads(
+                                    frame.head(50).to_json(orient="records", date_format="iso")
+                                )
+                            }
+                            queries.append(args.get("sql", ""))
+                        except Exception as exc:
+                            result = {"error": f"{type(exc).__name__}: {exc}"}
+                        t.update(output=result)
+                    messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": call.id,
+                            "name": call.function.name,
+                            "content": json.dumps(result, default=_json_default),
+                        }
+                    )
+            output = {"answer": answer or "No answer within the step limit.", "sql": queries}
+            span.update(output=output)
+        return output
+
+    # Critic --------------------------------------------------------------------------
+    def review_plan(self, option: str) -> dict:
+        plan = self._plan(option)
+        with self.tracer.observe("risk-critic", as_type="agent", input={"option": option}) as span:
+            index, path = self.forecast.index, self.forecast
+            positions = [index.get_loc(s) for s in plan.slots]
+            forecast_share = float(np.mean([p >= path.known_steps for p in positions]))
+            p10, p50, p90 = (path.q(lv).iloc[positions].mean() for lv in (0.1, 0.5, 0.9))
+            spread = float((p90 - p10) / max(abs(p50), 1.0))
+            run_now = next(p for p in self.plans if p.policy == "run_now")
+            buffer_h = pd.Timestamp(self.job.deadline) - (max(plan.slots) + pd.Timedelta(hours=1))
+            buffer_h = round(buffer_h / pd.Timedelta(hours=1), 1)
+            checks = {
+                "option": option,
+                "share_of_hours_forecast": round(forecast_share, 2),
+                "expected_price_eur_mwh": round(float(p50), 1),
+                "p10_p90_eur_mwh": [round(float(p10), 1), round(float(p90), 1)],
+                "relative_spread": round(spread, 2),
+                "hours_left_before_deadline": buffer_h,
+                "p90_worse_than_run_now": bool(
+                    plan.cautious_intensity is not None
+                    and plan.cautious_intensity > run_now.planned_intensity
+                ),
+            }
+            checks["deadline_respected"] = buffer_h >= 0
+            checks["blackouts_respected"] = all(
+                not (pd.Timestamp(b.start) < s + pd.Timedelta(hours=1) and s < pd.Timestamp(b.end))
+                for b in self.job.blackouts
+                for s in plan.slots
+            )
+            if self.after:
+                previous_end = max(self.drafted[self.after].slots) + pd.Timedelta(hours=1)
+                checks["dependency_respected"] = min(plan.slots) >= previous_end
+            concerns = []
+            failed = [
+                k
+                for k in ("deadline_respected", "blackouts_respected", "dependency_respected")
+                if checks.get(k) is False
+            ]
+            if failed:
+                concerns.append(f"hard constraints fail: {', '.join(failed)}")
+            if forecast_share > 0.5 and spread > 0.6:
+                concerns.append("most hours are forecast and the price range is wide")
+            if checks["p90_worse_than_run_now"] and plan.policy != "run_now":
+                concerns.append(
+                    "at the cautious edge of the forecast it could cost more than running now"
+                )
+            verdict = "ask_human" if concerns else "ok"
+            review = {**checks, "verdict": verdict, "concerns": concerns}
+            if concerns:
+                review["question"] = (
+                    f"The critic flags that {' and '.join(concerns)}. Proceed with {option}?"
+                )
+            if buffer_h < 1:
+                review["note"] = "finishes right at the deadline"
+            if self.llm is not None and self.sub_model:
+                message = self.chat(
+                    "critic-chat",
+                    self.sub_model,
+                    [
+                        {"role": "system", "content": CRITIC_PROMPT},
+                        {"role": "user", "content": json.dumps(review)},
+                    ],
+                    max_tokens=150,
+                )
+                review["critique"] = message.content if isinstance(message.content, str) else ""
+            self.reviews[option] = review
+            span.update(output=review)
+        return review
+
+    # Drafter -------------------------------------------------------------------------
+    def draft_proposal(
+        self, option: str, rationale: str, user_confirmed_risk: bool = False
+    ) -> dict:
+        plan = self._plan(option)
+        review = self.reviews.get(option)
+        if review is None:
+            raise ValueError(f"Call review_plan on {option!r} before drafting it")
+        if any(str(c).startswith("hard constraints fail") for c in review["concerns"]):
+            raise ValueError(f"The critic found broken constraints: {review['concerns']}")
+        if review["verdict"] == "ask_human" and not user_confirmed_risk:
+            raise ValueError("The critic asked for the user's confirmation first: ask the user")
+        with self.tracer.observe("drafter", as_type="agent", input={"option": option}) as span:
+            self.proposal = Proposal(
+                job=self.job,
+                options=self.plans,
+                chosen=option,
+                forecast_id=self.forecast_id,
+                rationale=rationale,
+                trace_id=self.trace_id,
+            )
+            self.store.save_proposal(self.proposal)
+            self.proposals.append(self.proposal)
+            self.drafted[self.job.name] = plan
+            self.job_spec = job_spec(self.job, plan)
+            result = {
+                "job": self.job.name,
+                "proposal_id": self.proposal.proposal_id,
+                "status": "proposed: awaiting human approval in the review panel",
+                "job_spec": self.job_spec,
+                "critic_verdict": review["verdict"],
+            }
+            span.update(output=result)
+        return result
+
+    submit_proposal = draft_proposal  # older name, kept for the app and scripts
+
+    def _plan(self, option: str) -> Plan:
         if not self.plans or self.job is None:
             raise ValueError("Call compare_schedules first")
         labels = [p.label for p in self.plans]
         if option not in labels:
             raise ValueError(f"Unknown option {option!r}; choose one of {labels}")
-        self.proposal = Proposal(
-            job=self.job,
-            options=self.plans,
-            chosen=option,
-            forecast_id=self.forecast_id,
-            rationale=rationale,
-            trace_id=self.trace_id,
-        )
-        self.store.save_proposal(self.proposal)
-        return {
-            "proposal_id": self.proposal.proposal_id,
-            "status": "proposed: awaiting human approval in the review panel",
-        }
+        return next(p for p in self.plans if p.label == option)
 
     def call(self, name: str, arguments: dict) -> dict:
         handlers = {
-            "get_grid_status": self.get_grid_status,
-            "query_clickhouse": self.query_clickhouse,
+            "forecast_prices": self.forecast_prices,
             "compare_schedules": self.compare_schedules,
-            "submit_proposal": self.submit_proposal,
+            "ask_energy_analyst": self.ask_energy_analyst,
+            "review_plan": self.review_plan,
+            "draft_proposal": self.draft_proposal,
         }
         if name not in handlers:
             raise ValueError(f"Unknown tool {name}")
         return handlers[name](**arguments)
 
 
-def _preview(forecast: ForecastResult, job: Job, max_rows: int = 24) -> list[dict]:
-    rows = forecast.summary()
-    inside = [
-        r for r, ts in zip(rows, forecast.index, strict=True) if ts < pd.Timestamp(job.deadline)
-    ]
-    step = max(1, math.ceil(len(inside) / max_rows))
-    return inside[::step]
+def job_spec(job: Job, plan: Plan) -> str:
+    """A Slurm-style launch spec, one line per run. Drafted only; never submitted."""
+    lines = [f"# {job.name}: {job.duration_hours} h at {job.power_kw:g} kW, option {plan.label}"]
+    for start, end in plan.chunks():
+        hours = int((end - start) / pd.Timedelta(hours=1))
+        begin = start.tz_convert(TIMEZONE).strftime("%Y-%m-%dT%H:%M")
+        lines.append(f"sbatch --begin={begin} --time={hours:02d}:00:00 job.sh  # Paris time")
+    return "\n".join(lines)
 
 
 @dataclass
@@ -272,12 +650,33 @@ class AgentTurn:
     tool_log: list[dict]
     trace_id: str = ""
     trace_url: str = ""
+    cost_usd: float = 0.0
 
 
 def _arguments(raw) -> dict:
     if isinstance(raw, dict):
         return raw
     return json.loads(raw or "{}")
+
+
+def _assistant_message(message) -> dict:
+    return {
+        "role": "assistant",
+        "content": message.content or "",
+        "tool_calls": [
+            {
+                "id": c.id,
+                "type": "function",
+                "function": {
+                    "name": c.function.name,
+                    "arguments": c.function.arguments
+                    if isinstance(c.function.arguments, str)
+                    else json.dumps(c.function.arguments),
+                },
+            }
+            for c in message.tool_calls
+        ],
+    }
 
 
 def run_agent(
@@ -293,53 +692,32 @@ def run_agent(
     llm_factory = llm_factory or mistral_client
     model_name = model_name or os.getenv("MISTRAL_MODEL", "mistral-large-4-0")
     tracer = toolbox.tracer
-    last_obs = toolbox.frame()["co2"].last_valid_index()
-    system = SYSTEM_PROMPT.format(
+    zone = toolbox.zone
+    published = toolbox.store.price_series(zone, published_by=toolbox.as_of).last_valid_index()
+    system = ORCHESTRATOR_PROMPT.format(
         now=toolbox.as_of.tz_convert(TIMEZONE).strftime("%A %d %B %Y %H:%M"),
-        last_observed=last_obs.tz_convert(TIMEZONE).strftime("%A %d %B %H:00"),
+        published=_paris(published) if published is not None else "unknown",
+        zone=zone,
+        zones=", ".join(toolbox.store.zones()),
     )
     messages = [{"role": "system", "content": system}, *conversation]
+    cost_before = toolbox.cost_usd
     tool_log: list[dict] = []
     reply = ""
     user_text = next((m["content"] for m in reversed(conversation) if m["role"] == "user"), "")
 
-    with tracer.observe("flexwindow-agent", as_type="agent", input=user_text) as root:
+    with tracer.observe("gridflex-orchestrator", as_type="agent", input=user_text) as root:
         with tracer.attributes(
             session_id=session_id or None,
-            tags=["flexwindow", f"store:{toolbox.store.backend}"],
-            trace_name="flexwindow-agent",
+            tags=["gridflex", f"store:{toolbox.store.backend}", f"zone:{zone}"],
+            trace_name="gridflex-orchestrator",
             metadata={"as_of": toolbox.as_of.isoformat(), "timestral": toolbox.model.model_id},
         ):
             toolbox.trace_id, trace_url = tracer.current_trace()
             with llm_factory() as llm:
+                toolbox.llm = llm
                 for step in range(MAX_STEPS):
-                    with tracer.observe(
-                        "mistral-chat", as_type="generation", model=model_name, input=messages
-                    ) as gen:
-                        response = llm.chat.complete(
-                            model=model_name,
-                            messages=messages,
-                            tools=TOOLS,
-                            tool_choice="auto",
-                            parallel_tool_calls=False,
-                            temperature=0.2,
-                            max_tokens=800,
-                        )
-                        message = response.choices[0].message
-                        usage = getattr(response, "usage", None)
-                        gen.update(
-                            output={
-                                "content": message.content,
-                                "tool_calls": [
-                                    {"name": t.function.name, "arguments": t.function.arguments}
-                                    for t in (message.tool_calls or [])
-                                ],
-                            },
-                            usage_details={
-                                "input": getattr(usage, "prompt_tokens", 0) or 0,
-                                "output": getattr(usage, "completion_tokens", 0) or 0,
-                            },
-                        )
+                    message = toolbox.chat("orchestrator-chat", model_name, messages, TOOLS)
                     calls = message.tool_calls or []
                     if not calls:
                         reply = (
@@ -348,28 +726,10 @@ def run_agent(
                             else str(message.content or "")
                         )
                         break
-                    messages.append(
-                        {
-                            "role": "assistant",
-                            "content": message.content or "",
-                            "tool_calls": [
-                                {
-                                    "id": c.id,
-                                    "type": "function",
-                                    "function": {
-                                        "name": c.function.name,
-                                        "arguments": c.function.arguments
-                                        if isinstance(c.function.arguments, str)
-                                        else json.dumps(c.function.arguments),
-                                    },
-                                }
-                                for c in calls
-                            ],
-                        }
-                    )
+                    messages.append(_assistant_message(message))
                     for call in calls:
                         name = call.function.name
-                        with tracer.observe(f"tool:{name}", as_type="tool") as span:
+                        with tracer.observe(f"handoff:{name}", as_type="tool") as span:
                             args: dict = {}
                             try:
                                 args = _arguments(call.function.arguments)
@@ -403,10 +763,15 @@ def run_agent(
                 output={
                     "reply": reply,
                     "proposal_id": toolbox.proposal.proposal_id if toolbox.proposal else None,
+                    "cost_usd": round(toolbox.cost_usd - cost_before, 5),
+                    "model_calls": len(toolbox.usage),
                 }
             )
+    run_cost = toolbox.cost_usd - cost_before
+    if toolbox.trace_id:
+        tracer.score(toolbox.trace_id, "cost_usd", round(run_cost, 5), data_type="NUMERIC")
     tracer.flush()
-    return AgentTurn(reply, toolbox, tool_log, toolbox.trace_id, trace_url)
+    return AgentTurn(reply, toolbox, tool_log, toolbox.trace_id, trace_url, run_cost)
 
 
 def _json_default(value):
@@ -417,10 +782,14 @@ def _json_default(value):
     return str(value)
 
 
-def plan_without_agent(toolbox: Toolbox, job_args: dict, option: str = "Recommended") -> Proposal:
-    """Fallback when no Mistral key is available: same tools, deterministic choice."""
+def plan_without_agent(toolbox: Toolbox, job_args: dict, option: str = "Cheapest") -> Proposal:
+    """Fallback when no Mistral key is available: the same helpers, deterministic choice."""
+    toolbox.llm = None
     result = toolbox.compare_schedules(**job_args)
     labels = [o["option"] for o in result["options"]]
-    chosen = option if option in labels else "Recommended"
-    toolbox.submit_proposal(chosen, "No-agent mode: lowest expected intensity on the p50 forecast.")
+    chosen = option if option in labels else "Cheapest"
+    toolbox.review_plan(chosen)
+    toolbox.draft_proposal(
+        chosen, "No-agent mode: lowest expected price on the p50 path.", user_confirmed_risk=True
+    )
     return toolbox.proposal

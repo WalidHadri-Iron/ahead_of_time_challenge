@@ -18,7 +18,7 @@ from datetime import UTC, datetime
 import pandas as pd
 
 from aot.forecasting import ForecastResult
-from aot.planning import Job, Plan
+from aot.planning import SIGNALS, Job, Plan
 
 SCHEMA = [
     """CREATE TABLE IF NOT EXISTS grid_hourly (
@@ -28,14 +28,22 @@ SCHEMA = [
         load_fc_j1_mw Nullable(Float32) COMMENT 'RTE day-ahead consumption forecast',
         ingested_at DateTime64(3, 'UTC') DEFAULT now64(3)
     ) ENGINE = ReplacingMergeTree(ingested_at) ORDER BY ts""",
+    """CREATE TABLE IF NOT EXISTS prices_hourly (
+        zone LowCardinality(String) COMMENT 'bidding zone, e.g. FR, DE-LU',
+        ts DateTime('UTC'),
+        price Float32 COMMENT 'EUR/MWh, day-ahead, hourly mean of 15-minute results',
+        ingested_at DateTime64(3, 'UTC') DEFAULT now64(3)
+    ) ENGINE = ReplacingMergeTree(ingested_at) ORDER BY (zone, ts)""",
     """CREATE TABLE IF NOT EXISTS forecasts (
         forecast_id String,
-        issued_at DateTime('UTC'),
-        model LowCardinality(String),
+        series LowCardinality(String) COMMENT 'e.g. price:FR, co2:FR',
+        issued_at DateTime('UTC') COMMENT 'first forecast step; only earlier data was used',
+        model LowCardinality(String) COMMENT 'Timestral checkpoint, which carries its size',
+        created_at DateTime64(3, 'UTC') DEFAULT now64(3),
         ts DateTime('UTC'),
         quantile Float32,
         value Float32
-    ) ENGINE = MergeTree ORDER BY (forecast_id, ts, quantile)""",
+    ) ENGINE = MergeTree ORDER BY (series, forecast_id, ts, quantile)""",
     """CREATE TABLE IF NOT EXISTS proposals (
         proposal_id String,
         created_at DateTime64(3, 'UTC'),
@@ -43,8 +51,9 @@ SCHEMA = [
         options_json String,
         chosen String,
         slots Array(DateTime('UTC')),
-        expected_kg Float64,
-        run_now_kg Float64,
+        unit LowCardinality(String) COMMENT 'EUR or kgCO2',
+        expected_total Float64,
+        run_now_total Float64,
         forecast_id String,
         rationale String,
         trace_id String
@@ -56,6 +65,24 @@ SCHEMA = [
         actor String,
         note String
     ) ENGINE = MergeTree ORDER BY (proposal_id, at)""",
+    """CREATE VIEW IF NOT EXISTS forecast_accuracy AS
+    SELECT f.series, f.forecast_id, min(f.issued_at) AS issued_at, any(f.model) AS model,
+           count() AS hours_scored,
+           round(avg(abs(f.p50 - p.price)), 2) AS mae_eur_mwh,
+           round(avg((p.price >= f.p10) AND (p.price <= f.p90)), 3) AS p10_p90_coverage
+    FROM (
+        SELECT series, forecast_id, ts, substring(series, 7) AS zone,
+               any(issued_at) AS issued_at, any(model) AS model,
+               anyIf(value, abs(quantile - 0.1) < 1e-4) AS p10,
+               anyIf(value, abs(quantile - 0.5) < 1e-4) AS p50,
+               anyIf(value, abs(quantile - 0.9) < 1e-4) AS p90
+        FROM forecasts WHERE startsWith(series, 'price:')
+        GROUP BY series, forecast_id, ts
+    ) AS f
+    INNER JOIN (
+        SELECT zone, ts, argMax(price, ingested_at) AS price FROM prices_hourly GROUP BY zone, ts
+    ) AS p USING (zone, ts)
+    GROUP BY f.series, f.forecast_id""",
     """CREATE TABLE IF NOT EXISTS scheduled_jobs (
         proposal_id String,
         job_name String,
@@ -70,6 +97,16 @@ READ_ONLY_PATTERN = re.compile(r"^\s*(SELECT|WITH|DESCRIBE|SHOW|EXPLAIN)\b", re.
 
 def now_utc() -> datetime:
     return datetime.now(UTC)
+
+
+AUCTION_RESULTS_LOCAL_HOUR = 13  # day-ahead results for tomorrow, Paris time (about 12:45)
+
+
+def publication_horizon(as_of: pd.Timestamp) -> pd.Timestamp:
+    """First hour whose day-ahead price was NOT yet published at `as_of` (UTC)."""
+    local = pd.Timestamp(as_of).tz_convert("Europe/Paris")
+    days = 2 if local.hour >= AUCTION_RESULTS_LOCAL_HOUR else 1
+    return (local.normalize() + pd.Timedelta(days=days)).tz_convert("UTC")
 
 
 @dataclass
@@ -88,8 +125,8 @@ class Proposal:
         return next(p for p in self.options if p.label == self.chosen)
 
     @property
-    def run_now_kg(self) -> float:
-        return next(p.expected_kg for p in self.options if p.policy == "run_now")
+    def run_now_total(self) -> float:
+        return next(p.expected_total for p in self.options if p.policy == "run_now")
 
     def record(self) -> dict:
         options = [
@@ -100,11 +137,12 @@ class Proposal:
             "proposal_id": self.proposal_id,
             "created_at": self.created_at,
             "job_json": self.job.model_dump_json(),
-            "options_json": json.dumps(options),
+            "options_json": json.dumps(options, default=str),
             "chosen": self.chosen,
             "slots": [s.to_pydatetime() for s in self.plan.slots],
-            "expected_kg": self.plan.expected_kg,
-            "run_now_kg": self.run_now_kg,
+            "unit": SIGNALS[self.plan.signal]["total"],
+            "expected_total": self.plan.expected_total,
+            "run_now_total": self.run_now_total,
             "forecast_id": self.forecast_id,
             "rationale": self.rationale,
             "trace_id": self.trace_id,
@@ -116,6 +154,7 @@ def _forecast_rows(forecast_id: str, forecast: ForecastResult) -> pd.DataFrame:
     long.columns = ["ts", "quantile", "value"]
     long.insert(0, "model", forecast.model)
     long.insert(0, "issued_at", forecast.issued_at)
+    long.insert(0, "series", forecast.series or "co2:FR")
     long.insert(0, "forecast_id", forecast_id)
     return long
 
@@ -125,8 +164,11 @@ class MemoryStore:
 
     backend = "memory"
 
-    def __init__(self, grid: pd.DataFrame | None = None):
+    def __init__(self, grid: pd.DataFrame | None = None, prices: pd.DataFrame | None = None):
         self.grid = grid if grid is not None else pd.DataFrame()
+        self.prices = (
+            prices if prices is not None else pd.DataFrame(columns=["zone", "ts", "price"])
+        )
         self.forecasts: dict[str, pd.DataFrame] = {}
         self.proposals: dict[str, dict] = {}
         self.events: list[dict] = []
@@ -141,6 +183,24 @@ class MemoryStore:
 
     def grid_frame(self, before: pd.Timestamp | None = None) -> pd.DataFrame:
         return self.grid if before is None else self.grid[self.grid.index < before]
+
+    def upsert_prices(self, frame: pd.DataFrame) -> int:
+        merged = pd.concat([self.prices, frame[["zone", "ts", "price"]]])
+        self.prices = merged.drop_duplicates(["zone", "ts"], keep="last").reset_index(drop=True)
+        return len(frame)
+
+    def zones(self) -> list[str]:
+        return sorted(self.prices["zone"].unique().tolist())
+
+    def price_series(self, zone: str, published_by: pd.Timestamp | None = None) -> pd.Series:
+        """Hourly €/MWh for one zone. `published_by` drops hours not yet published then:
+        day-ahead results for day D+1 appear at about 13:00 Paris time on day D."""
+        rows = self.prices[self.prices["zone"] == zone]
+        series = rows.set_index("ts")["price"].astype("float64").sort_index()
+        series.index = pd.to_datetime(series.index, utc=True)
+        if published_by is not None:
+            series = series[series.index < publication_horizon(published_by)]
+        return series.asfreq("1h").rename(zone)
 
     def save_forecast(self, forecast: ForecastResult) -> str:
         forecast_id = f"fc-{uuid.uuid4().hex[:10]}"
@@ -232,6 +292,34 @@ class ClickHouseStore(MemoryStore):
         frame = frame.set_index("ts").astype("float32")
         return frame.asfreq("1h")
 
+    def upsert_prices(self, frame: pd.DataFrame) -> int:
+        data = frame[["zone", "ts", "price"]].copy()
+        data["ts"] = pd.to_datetime(data["ts"], utc=True).dt.to_pydatetime()
+        data["price"] = data["price"].astype("float64")
+        self.client.insert(
+            "prices_hourly", data.values.tolist(), column_names=["zone", "ts", "price"]
+        )
+        return len(data)
+
+    def zones(self) -> list[str]:
+        rows = self.client.query(
+            "SELECT DISTINCT zone FROM prices_hourly ORDER BY zone"
+        ).result_rows
+        return [r[0] for r in rows]
+
+    def price_series(self, zone: str, published_by: pd.Timestamp | None = None) -> pd.Series:
+        where = "zone = {zone:String}"
+        params: dict = {"zone": zone}
+        if published_by is not None:
+            where += " AND ts < {horizon:DateTime('UTC')}"
+            params["horizon"] = publication_horizon(published_by).to_pydatetime()
+        frame = self.client.query_df(
+            f"SELECT ts, price FROM prices_hourly FINAL WHERE {where} ORDER BY ts",
+            parameters=params,
+        )
+        frame["ts"] = pd.to_datetime(frame["ts"], utc=True)
+        return frame.set_index("ts")["price"].astype("float64").asfreq("1h").rename(zone)
+
     def save_forecast(self, forecast: ForecastResult) -> str:
         forecast_id = f"fc-{uuid.uuid4().hex[:10]}"
         rows = _forecast_rows(forecast_id, forecast)
@@ -271,8 +359,8 @@ class ClickHouseStore(MemoryStore):
 
     def list_proposals(self, limit: int = 50) -> pd.DataFrame:
         return self.client.query_df(
-            """SELECT p.proposal_id, p.created_at, p.chosen, p.slots, p.expected_kg, p.run_now_kg,
-                      p.rationale, p.trace_id, e.status
+            """SELECT p.proposal_id, p.created_at, p.chosen, p.slots, p.unit, p.expected_total,
+                      p.run_now_total, p.rationale, p.trace_id, e.status
                FROM proposals AS p
                LEFT JOIN (SELECT proposal_id, argMax(event, at) AS status
                           FROM decision_events GROUP BY proposal_id) AS e USING proposal_id
@@ -309,10 +397,12 @@ class ClickHouseStore(MemoryStore):
         )
 
 
-def open_store(grid_loader=None):
+def open_store(grid_loader=None, price_loader=None):
     """ClickHouse when CLICKHOUSE_HOST is set, else memory (optionally preloaded)."""
     if os.getenv("CLICKHOUSE_HOST"):
         from scripts.clients import clickhouse_client
 
         return ClickHouseStore(clickhouse_client())
-    return MemoryStore(grid_loader() if grid_loader else None)
+    return MemoryStore(
+        grid_loader() if grid_loader else None, price_loader() if price_loader else None
+    )

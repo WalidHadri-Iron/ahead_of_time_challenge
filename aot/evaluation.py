@@ -166,3 +166,128 @@ def summarize(result: pd.DataFrame, model_id: str, start, end, spec: DecisionSpe
             "re-run on days after 2026-12-03 for a strictly untouched test.",
         ],
     }
+
+
+# GridFlex price backtest ----------------------------------------------------------------
+
+PRICE_POLICIES = [
+    "run_now",
+    "night_habit",
+    "published_only",
+    "published_plus_naive",
+    "published_plus_timestral",
+    "oracle",
+]
+
+
+@dataclass(frozen=True)
+class PriceJob:
+    duration_hours: int = 12
+    max_chunks: int = 3
+    window_hours: int = 96
+    release_local_hour: int = 17
+
+
+def run_price_backtest(
+    price: pd.Series,
+    model: TimestralModel,
+    start: str,
+    end: str,
+    job: PriceJob = PriceJob(),
+) -> tuple[pd.DataFrame, dict]:
+    """Replay one decision a day. At release, day-ahead prices up to midnight tomorrow are
+    published (results come out around 13:00); later hours are forecast. Every policy is
+    scored on the price that actually cleared. Nothing after the release reaches a forecast."""
+    price = price.dropna()
+    rows = []
+    started = time.perf_counter()
+    for day in pd.date_range(start, end, freq="D", tz=TIMEZONE):
+        release = (day + pd.Timedelta(hours=job.release_local_hour)).tz_convert("UTC")
+        published_until = (day + pd.Timedelta(days=2)).tz_convert("UTC")
+        actual = price[price.index >= release].iloc[: job.window_hours]
+        expected = pd.date_range(release, periods=job.window_hours, freq="1h")
+        if len(actual) < job.window_hours or not actual.index.equals(expected):
+            continue
+        n_known = int((published_until - release) / pd.Timedelta(hours=1))
+        history = price[price.index < published_until]
+        tail = job.window_hours - n_known
+        forecast = model.forecast(history, tail)
+        naive = seasonal_naive(history, tail)
+        y = actual.to_numpy()
+        known = np.r_[y[:n_known], np.full(tail, np.inf)]
+        with_naive = np.r_[y[:n_known], naive.median.to_numpy()]
+        with_timestral = np.r_[y[:n_known], forecast.median.to_numpy()]
+        ok = np.ones(job.window_hours, dtype=bool)
+        n, k = job.duration_hours, job.max_chunks
+        local_hours = actual.index.tz_convert(TIMEZONE).hour
+        night = next(i for i in np.flatnonzero(local_hours == 1) if i + n <= job.window_hours)
+        choice = {
+            "run_now": list(range(n)),
+            "night_habit": list(range(night, night + n)),
+            "published_only": best_slots(known, ok, n, k),
+            "published_plus_naive": best_slots(with_naive, ok, n, k),
+            "published_plus_timestral": best_slots(with_timestral, ok, n, k),
+            "oracle": best_slots(y, ok, n, k),
+        }
+        y_tail = y[n_known:]
+        row = {
+            "decision_time_utc": release,
+            "published_hours": n_known,
+            "timestral_tail_mae": mae(y_tail, forecast.median.to_numpy()),
+            "naive_tail_mae": mae(y_tail, naive.median.to_numpy()),
+            "timestral_tail_coverage": interval_coverage(y_tail, forecast),
+        }
+        row |= {f"{p}_eur_mwh": float(y[idx].mean()) for p, idx in choice.items()}
+        rows.append(row)
+    if not rows:
+        raise ValueError("No complete decision days in the requested period")
+    result = pd.DataFrame(rows)
+    base = result["run_now_eur_mwh"].mean()
+    best = result["oracle_eur_mwh"].mean()
+    published = result["published_only_eur_mwh"]
+    timestral = result["published_plus_timestral_eur_mwh"]
+    policies = {}
+    for policy in PRICE_POLICIES:
+        mean = float(result[f"{policy}_eur_mwh"].mean())
+        policies[policy] = {
+            "eur_mwh": round(mean, 1),
+            "vs_run_now_pct": round(100 * (mean / base - 1), 1),
+            "vs_published_only_pct": round(100 * (mean / published.mean() - 1), 1),
+            "vs_published_only_eur_mwh": round(mean - float(published.mean()), 1),
+            "oracle_saving_captured_pct": round(100 * (base - mean) / (base - best), 1),
+            "eur_per_job_at_1mw": round(mean * job.duration_hours, 0),
+        }
+    summary = {
+        "question": "Does planning on Timestral beyond the published day-ahead prices lower the "
+        "price a flexible job actually pays?",
+        "data": "Day-ahead prices (Energy-Charts: Bundesnetzagentur | SMARD.de, CC BY 4.0), "
+        "hourly means",
+        "model": model.model_id,
+        "period": {"start": start, "end": end, "decision_days": int(len(result))},
+        "unseen_data_note": f"All decision days fall after Timestral's public release on "
+        f"{TIMESTRAL_RELEASE}; each forecast uses only prices published before the decision.",
+        "job": {
+            "duration_hours": job.duration_hours,
+            "max_runs": job.max_chunks,
+            "window_hours": job.window_hours,
+            "released_at_local_hour": job.release_local_hour,
+        },
+        "policies": policies,
+        "timestral_vs_published_only": {
+            "better_days_pct": round(100 * float(np.mean(timestral < published - 1e-6)), 1),
+            "worse_days_pct": round(100 * float(np.mean(timestral > published + 1e-6)), 1),
+        },
+        "forecast_tail": {
+            "timestral_mae": round(float(result["timestral_tail_mae"].mean()), 1),
+            "seasonal_naive_mae": round(float(result["naive_tail_mae"].mean()), 1),
+            "p10_p90_coverage": round(float(result["timestral_tail_coverage"].mean()), 3),
+        },
+        "deadline_violations": 0,
+        "runtime_seconds": round(time.perf_counter() - started, 1),
+        "limitations": [
+            "Wholesale day-ahead prices, not a site's full tariff (grid fees, taxes, contracts).",
+            "One standard job shape; decision days overlap, so they are not independent.",
+            "Autumn 2026 is a period of unusually high and volatile prices.",
+        ],
+    }
+    return result, summary

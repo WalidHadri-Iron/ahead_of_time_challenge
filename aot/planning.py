@@ -51,19 +51,32 @@ class Job(BaseModel):
         return self.power_kw * self.duration_hours
 
 
+SIGNALS = {
+    "price": {"unit": "€/MWh", "total": "€", "name": "power price"},
+    "co2": {"unit": "gCO2/kWh", "total": "kgCO2", "name": "grid carbon intensity"},
+}
+
+
 @dataclass
 class Plan:
     label: str
     policy: str
     slots: list[pd.Timestamp]
-    planned_intensity: float  # mean g/kWh over slots on the planning quantile
-    cautious_intensity: float | None = None  # mean g/kWh on the p90 path, when available
+    planned_intensity: float  # mean signal over slots on the planning quantile (€/MWh or g/kWh)
+    cautious_intensity: float | None = None  # mean signal on the p90 path, when available
     power_kw: float = 0.0
     notes: list[str] = field(default_factory=list)
+    signal: str = "price"
+    extra: dict = field(default_factory=dict)  # secondary metrics, e.g. expected carbon
 
     @property
-    def expected_kg(self) -> float:
+    def expected_total(self) -> float:
+        """€ for prices (€/MWh × kWh / 1000), kgCO2 for carbon (g/kWh × kWh / 1000)."""
         return self.power_kw * len(self.slots) * self.planned_intensity / 1000
+
+    @property
+    def expected_kg(self) -> float:  # kept for the carbon-only code paths
+        return self.expected_total
 
     def chunks(self) -> list[tuple[pd.Timestamp, pd.Timestamp]]:
         runs: list[list[pd.Timestamp]] = []
@@ -82,17 +95,19 @@ class Plan:
         )
 
     def as_row(self, baseline_kg: float | None = None) -> dict:
+        unit, total = SIGNALS[self.signal]["unit"], SIGNALS[self.signal]["total"]
         row = {
             "option": self.label,
             "when (Paris)": self.describe(),
-            "expected gCO2/kWh": round(self.planned_intensity, 1),
-            "p90 gCO2/kWh": None
+            f"expected {unit}": round(self.planned_intensity, 1),
+            f"p90 {unit}": None
             if self.cautious_intensity is None
             else round(self.cautious_intensity, 1),
-            "expected kgCO2": round(self.expected_kg, 1),
+            f"expected {total}": round(self.expected_total, 1),
         }
         if baseline_kg:
-            row["vs run now"] = f"{100 * (self.expected_kg / baseline_kg - 1):+.1f}%"
+            row["vs run now"] = f"{100 * (self.expected_total / baseline_kg - 1):+.1f}%"
+        row.update(self.extra)
         if self.notes:
             row["note"] = "; ".join(self.notes)
         return row
@@ -159,7 +174,7 @@ def best_slots(
     return sorted(chosen)
 
 
-def _plan(label, policy, job, index, idx, planning, cautious) -> Plan:
+def _plan(label, policy, job, index, idx, planning, cautious, signal="price") -> Plan:
     return Plan(
         label=label,
         policy=policy,
@@ -167,11 +182,22 @@ def _plan(label, policy, job, index, idx, planning, cautious) -> Plan:
         planned_intensity=float(np.mean(planning[idx])),
         cautious_intensity=None if cautious is None else float(np.mean(cautious[idx])),
         power_kw=job.power_kw,
+        signal=signal,
     )
 
 
-def compare_plans(job: Job, forecast: ForecastResult, level: float = 0.5) -> list[Plan]:
-    """Run now, the fixed-night habit, the forecast-optimal plan and a cautious (p90) plan."""
+def deadline_buffer_hours(job: Job) -> int:
+    """Hours kept free before the deadline by the Balanced plan: a quarter of the slack."""
+    window = (pd.Timestamp(job.deadline) - pd.Timestamp(job.earliest_start)) / HOUR
+    slack = window - job.duration_hours
+    return int(max(2, round(0.25 * slack))) if slack >= 4 else 0
+
+
+def compare_plans(
+    job: Job, forecast: ForecastResult, level: float = 0.5, signal: str = "price"
+) -> list[Plan]:
+    """Run now, the 01:00 habit, Cheapest (p50), Balanced (p50 with a deadline buffer) and
+    Safest (p90). Identical plans are merged into one row with a note."""
     index = forecast.index
     planning = forecast.q(level).to_numpy(np.float64)
     cautious = forecast.q(0.9).to_numpy(np.float64) if 0.9 in forecast.levels else None
@@ -179,33 +205,74 @@ def compare_plans(job: Job, forecast: ForecastResult, level: float = 0.5) -> lis
     n, k = job.duration_hours, job.max_chunks
     plans: list[Plan] = []
 
+    forecast_policies = {"forecast_optimal", "forecast_buffer", "forecast_p90"}
+
+    def add(label, policy, idx, note):
+        """Forecast-based options always appear; a duplicate of an earlier forecast-based
+        option is merged into it, and a match with a baseline is noted."""
+        slots = [index[i] for i in idx]
+        same = next((p for p in plans if p.slots == slots and p.policy in forecast_policies), None)
+        if same is not None:
+            same.notes.append(note)
+            return
+        plan = _plan(label, policy, job, index, idx, planning, cautious, signal)
+        baseline = next((p for p in plans if p.slots == slots), None)
+        if baseline is not None:
+            plan.notes.append(f"same hours as {baseline.label}")
+        plans.append(plan)
+
     earliest = best_slots(np.arange(len(index), dtype=float), eligible, n, k)
     if earliest is None:
         raise ValueError(
             "No feasible schedule within the forecast horizon: check the window, blackouts "
             "and that the deadline is within the forecast."
         )
-    plans.append(_plan("Run now", "run_now", job, index, earliest, planning, cautious))
+    plans.append(_plan("Run now", "run_now", job, index, earliest, planning, cautious, signal))
 
     night = fixed_night_slots(job, index, eligible)
     if night is not None:
         plans.append(
-            _plan("Night habit (01:00)", "fixed_night", job, index, night, planning, cautious)
+            _plan(
+                "Night habit (01:00)", "fixed_night", job, index, night, planning, cautious, signal
+            )
         )
 
+    if 0 < forecast.known_steps < len(index):  # the rolling baseline: wait for published prices
+        published_only = planning.copy()
+        published_only[forecast.known_steps :] = np.inf
+        idx = best_slots(published_only, eligible, n, k)
+        if idx is not None:
+            plans.append(
+                _plan(
+                    "Published prices only",
+                    "published_only",
+                    job,
+                    index,
+                    idx,
+                    planning,
+                    cautious,
+                    signal,
+                )
+            )
+
     best = best_slots(planning, eligible, n, k)
-    plans.append(_plan("Recommended", "forecast_optimal", job, index, best, planning, cautious))
+    add("Cheapest", "forecast_optimal", best, "also the cheapest expected plan")
+
+    buffer = deadline_buffer_hours(job)
+    if buffer:
+        cutoff = pd.Timestamp(job.deadline).tz_convert("UTC") - buffer * HOUR
+        early = eligible & np.asarray(index + HOUR <= cutoff)
+        balanced = best_slots(planning, early, n, k)
+        if balanced is not None:
+            add("Balanced", "forecast_buffer", balanced, f"also leaves {buffer} h before deadline")
 
     if cautious is not None:
-        safe = [index[i] for i in best_slots(cautious, eligible, n, k)]
-        same = next((p for p in plans if p.slots == safe), None)
-        if same is None:
-            idx = [index.get_loc(s) for s in safe]
-            plans.append(
-                _plan("Cautious (p90)", "forecast_p90", job, index, idx, planning, cautious)
-            )
-        else:
-            same.notes.append("also the cautious choice (lowest p90)")
+        add(
+            "Safest (p90)",
+            "forecast_p90",
+            best_slots(cautious, eligible, n, k),
+            "also the safest choice (lowest p90)",
+        )
     return plans
 
 

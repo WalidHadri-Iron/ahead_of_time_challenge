@@ -140,24 +140,29 @@ Fallback: a recorded run of the same script. Label it a recording on stage.
 - **"Is it calibrated?"** Not fully: 71% coverage against a nominal 80%. That is why we
   show a cautious p90 option. Conformal calibration is the next step.
 
-## Saturday schedule (hacking 10:30–17:30)
+## Saturday schedule (updated 5 December from the official slides)
+
+The real schedule is shorter: hacking from 10:45, **hard stop and submission at 16:00**,
+then five-minute demos from 17:00. The build list follows the judging rubric; see the
+[shortlist](00-shortlist.md#the-official-tracks-against-our-ideas-added-5-december) and
+the [official brief](14-event-brief.md).
 
 | Time | Outcome |
 | --- | --- |
-| 09:00–10:30 | Doors, team matching: pitch the project, recruit for the roles below. Ask the organizer questions. |
-| 10:30–11:30 | `data --refresh`, `--to-clickhouse`, first traced `ask`; fix whatever breaks against the real services |
-| 11:30–13:00 | Differentiator 2 (Langfuse evaluation dataset); in parallel, 3 (starter kit SQL) |
-| 13:00–14:00 | Lunch; re-run the backtest on the newest days (strict holdout) |
-| 14:00–15:30 | Differentiator 4 or 5, whichever the mentors find more convincing |
-| 15:30–16:15 | **Freeze code.** Only demo polish and bug fixes after this |
-| 16:15–17:00 | Two full rehearsals with a timer; record the fallback video |
-| 17:00–17:30 | Buffer; refresh live data just before the demo |
+| 10:45–11:30 | Team formed (4–5 people). Credentials: Mistral credits (Discord), ClickHouse Cloud ($400 link), Langfuse keys. `doctor --online`, `data --refresh`, `--to-clickhouse`, first traced `ask` |
+| 11:30–12:30 | **Before the noon auction:** forecast tomorrow's prices for every zone and store them (the live holdout). Start the multi-agent split and load 10+ European price zones. **Register the team by 12:30** |
+| 12:30–14:00 | Lunch in shifts. Finish the orchestrator and sub-agents. After about 12:45, score the live holdout against the published auction results |
+| 14:00–15:00 | Langfuse scored evaluation and cost per run; re-run the backtest on 1–4 December |
+| 15:00–15:30 | **Freeze code.** README "built before / built today" section; record the demo video |
+| 15:30–16:00 | Submit the repo, the video and the Langfuse project link. **Hard stop at 16:00** |
+| 16:00–17:00 | Rehearse the five-minute demo twice |
 
-**Roles for 3–4 people:**
-- agent and Langfuse evaluation
-- ClickHouse and the starter kit
-- forecasting and backtest
-- UI, pitch and timekeeping
+**Roles for 4–5 people:**
+- orchestrator and sub-agents (multi-agent design)
+- ClickHouse: European zones, SQL baselines, forecast storage
+- forecasting, backtest and the live auction holdout
+- Langfuse evaluation and cost per run
+- UI, demo video, pitch and timekeeping
 
 ## Before Saturday (Thursday and Friday)
 
@@ -178,15 +183,22 @@ Fallback: a recorded run of the same script. Label it a recording on stage.
 5. **Logistics:** charger, phone hotspot, and the models and data already cached on the
    laptop (they are).
 
-## Ask the organizers at kickoff
+## Questions for the organizers
 
-1. **May we bring code written before the event?** If not, treat this kit as a
-   reference and rebuild live, or declare it as pre-built tooling. Ask first; the
-   kit's architecture will make a live rebuild fast.
-2. What are the judging criteria, the demo length and the format (live or slides)?
-3. Is the starter kit's `aiForecast` hosted somewhere we can call?
-4. Which model ID and quota come with the hackathon credits?
-5. Does "data the model never saw" include pretraining? (Ours is post-release, either way.)
+Answered by the kickoff slides on 5 December ([official brief](14-event-brief.md)):
+- **Code written before the event:** allowed, if we are upfront about what we built
+  during it.
+- **Judging:** a 100-point rubric (forecast and prescription quality 25, multi-agent
+  design 25, observability and evaluation 20, ClickHouse at scale 15, decision and
+  impact 15). Five-minute demos in round one.
+- **Backtest:** forecast a window the model never saw; the judges also score a holdout.
+
+Still to ask a mentor:
+1. Can a Track 3 ("plant room") entry use our European grid data instead of the Texas
+   data, or should we register it as an open-track project?
+2. Where is the "forecast from SQL" function hosted, and does it work on ClickHouse
+   Cloud?
+3. Which Mistral model IDs and quota come with the Discord credits?
 
 ## If we must pivot
 
