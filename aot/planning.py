@@ -187,7 +187,7 @@ def _plan(label, policy, job, index, idx, planning, cautious, signal="price") ->
 
 
 def deadline_buffer_hours(job: Job) -> int:
-    """Hours kept free before the deadline by the Balanced plan: a quarter of the slack."""
+    """Hours kept free before the deadline by Cheapest with buffer: a quarter of the slack."""
     window = (pd.Timestamp(job.deadline) - pd.Timestamp(job.earliest_start)) / HOUR
     slack = window - job.duration_hours
     return int(max(2, round(0.25 * slack))) if slack >= 4 else 0
@@ -196,7 +196,7 @@ def deadline_buffer_hours(job: Job) -> int:
 def compare_plans(
     job: Job, forecast: ForecastResult, level: float = 0.5, signal: str = "price"
 ) -> list[Plan]:
-    """Run now, the 01:00 habit, Cheapest (p50), Balanced (p50 with a deadline buffer) and
+    """Run now, the 01:00 habit, Cheapest (p50), Cheapest with buffer (p50, finishing early) and
     Safest (p90). Identical plans are merged into one row with a note."""
     index = forecast.index
     planning = forecast.q(level).to_numpy(np.float64)
@@ -262,9 +262,14 @@ def compare_plans(
     if buffer:
         cutoff = pd.Timestamp(job.deadline).tz_convert("UTC") - buffer * HOUR
         early = eligible & np.asarray(index + HOUR <= cutoff)
-        balanced = best_slots(planning, early, n, k)
-        if balanced is not None:
-            add("Balanced", "forecast_buffer", balanced, f"also leaves {buffer} h before deadline")
+        buffered = best_slots(planning, early, n, k)
+        if buffered is not None:
+            add(
+                "Cheapest with buffer",
+                "forecast_buffer",
+                buffered,
+                f"also leaves {buffer} h before deadline",
+            )
 
     if cautious is not None:
         add(

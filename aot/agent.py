@@ -4,7 +4,7 @@
     ├─ energy analyst (small Mistral)  answers market questions with read-only ClickHouse SQL
     ├─ forecast agent               published day-ahead prices + Timestral for later hours
     ├─ scheduling agent             exact optimizer: run now, habit, published-only, cheapest,
-    │                               balanced, safest (p90); jobs can follow one another
+    │                               cheapest with buffer, safest (p90); jobs can follow one another
     ├─ risk critic                  checks range, deadline and job order; stops and asks a human
     └─ drafter                      writes the proposal and a job spec; nothing is executed
 
@@ -74,8 +74,8 @@ another, pass after=<that job's name> so it starts once the drafted job ends, \
 and give the earlier job a deadline that leaves room for the later one (its deadline minus the \
 later job's duration).
 4. Choose an option. Default to "Cheapest". Prefer "Safest (p90)" when it costs under 2% more \
-in expectation. Prefer "Balanced" when it costs under 1% more than "Cheapest" or when the \
-user stresses the deadline: it finishes earlier and leaves room for jobs that follow. \
+in expectation. Prefer "Cheapest with buffer" when it costs under 1% more than "Cheapest" or \
+when the user stresses the deadline: it finishes earlier and leaves room for jobs that follow. \
 If the user states a carbon preference, use the expected gCO2/kWh column. \
 If nothing beats "Run now" by 2%, \
 choose "Run now". GPUs are expensive: never leave reserved hardware idle to save power. If the \

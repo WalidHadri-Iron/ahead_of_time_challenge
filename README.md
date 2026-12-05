@@ -358,7 +358,7 @@ and deadline (it asks if missing; it assumes 100 kW if power is absent and says 
 `after=<name>`, and the earlier job gets a deadline that leaves room for the later one. If
 the user says the GPUs would sit idle while waiting, or gives their hourly cost, it passes
 `idle_cost_eur_per_hour` and compares options on net cost; if the GPUs run other work, it
-leaves that at 0 because the job is only being reordered. Its default choice is Cheapest. It prefers Safest when that costs under 2% more, prefers Balanced
+leaves that at 0 because the job is only being reordered. Its default choice is Cheapest. It prefers Safest when that costs under 2% more, prefers Cheapest with buffer
 when that costs under 1% more or the user stresses the deadline, and chooses Run now when
 nothing saves at least 2%. If the critic says `ask_human`, it asks the user and stops.
 
@@ -389,10 +389,10 @@ finishing by `deadline`, outside every blackout.
 | Night habit (01:00) | `fixed_night` | First 01:00 Paris start where the whole job fits in one run |
 | Published prices only | `published_only` | Cheapest using published hours only; shown when the window extends past them |
 | Cheapest | `forecast_optimal` | Minimum expected cost on the p50 path |
-| Balanced | `forecast_buffer` | Cheapest on p50 that finishes at least max(2, ¼ of the slack) hours before the deadline (when the slack is ≥ 4 h) |
+| Cheapest with buffer | `forecast_buffer` | Cheapest on p50 that finishes at least max(2, ¼ of the slack) hours before the deadline (when the slack is ≥ 4 h) |
 | Safest (p90) | `forecast_p90` | Minimum cost on the p90 path, robust to price spikes |
 
-Cheapest, Balanced and Safest always appear. If two of them pick the same hours they are
+Cheapest, Cheapest with buffer and Safest always appear. If two of them pick the same hours they are
 merged into one row with a note, and a match with a baseline is noted as "same hours as …".
 Expected € = power (kW) × hours × mean price (€/MWh) / 1000. For France, each option also
 gets the expected grid carbon intensity from a Timestral forecast of RTE data (secondary).
@@ -616,7 +616,7 @@ CLI and tests; the research in `ideas/`, including the price check.
 **Built during the event (5 December):**
 - the live holdout: forecasts for 8 countries issued at 11:01, before the auction
 - price-first GridFlex: 14 price zones, the price path, the "published prices only" baseline,
-  Balanced and Safest options
+  Cheapest with buffer and Safest options
 - the multi-agent design: orchestrator, forecast agent, scheduling agent, energy analyst, risk
   critic and drafter, each traced, with cost per run
 - several jobs with an order between them, and blocked periods
