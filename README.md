@@ -16,7 +16,7 @@ Read sections 1–5 before changing code, and pick a workstream in section 7.
 
 **The problem.** A computing centre can run a flexible job now, tonight or in two days: same
 computation, very different electricity cost. Day-ahead prices are published only up to the
-end of tomorrow (the auction results appear around 12:45 Paris time), while jobs have
+end of tomorrow (the auction results appear around 12:45–13:00 Paris time), while jobs have
 deadlines several days out, dependencies between them and periods when GPUs must stay free.
 
 **The insight.** A scheduler that only reads published prices is blind beyond tomorrow
@@ -77,10 +77,13 @@ GridFlex beats the best simple plan (published prices only) on 61% of days and l
   the ranking of hours, not exact prices.
 - The p10–p90 range covered 61% of outcomes, not the nominal 80%: it is too narrow. That is
   why a cautious option planned on p90 is always shown.
-- A spring 2026 check (61 days, before Timestral's release, so possibly seen in training)
-  points the same way: better than published-only on 93% of days.
+- A spring 2026 check (61 days with Timestral-28M, before Timestral's release, so possibly
+  seen in training) points the same way: better than published-only on 93% of days.
 - Prices are wholesale day-ahead prices, not a site's full tariff. Jobs are declared, not
   observed. Autumn 2026 is a period of crisis prices; quote €/MWh, not yearly savings.
+- The source data (Energy-Charts) has no FR or NL prices for 21 November 2026. The backtest
+  skips the five decision days whose window covers it (41 of 46 days are scored), and a
+  replay around that day fails with "Published prices have gaps".
 
 **Out of scope today:** pausing frontier pretraining runs, real GPU or scheduler integration,
 trading, Kubernetes, authentication, billing, a custom frontend.
@@ -101,7 +104,7 @@ trading, Kubernetes, authentication, billing, a custom frontend.
 | 25 pts forecast and prescription quality | Measured backtest, live holdout, the misses stated above | section 1 |
 | 25 pts multi-agent design | Orchestrator plus five helpers with clear handoffs; the critic stops and asks | section 3.3 |
 | 20 pts observability and evaluation | Traces, cost per run, `cost_usd` score, human decision score, a Langfuse experiment with code-based scores | `scripts/evals.py` |
-| 15 pts ClickHouse at scale | 14 zones (about 114k hourly prices), forecasts for every zone, SQL scoring view | section 3.6 |
+| 15 pts ClickHouse at scale | 14 zones (about 114k hourly prices since January 2026), French grid data since 2023 (about 34k rows), forecasts for every zone, SQL scoring view | section 3.6 |
 | 15 pts decision and impact | Every option shows expected cost with its p90 next to it; a job spec an operator could run | section 3.4 |
 
 ---
@@ -337,14 +340,16 @@ sequenceDiagram
   in every quantile (they are known). Timestral forecasts every later hour from published
   data only. Returns `(path, timestral_part)`. `path.known_steps` is the number of published
   hours at the front. Only `timestral_part` is stored as a forecast.
-- Storage is UTC; prompts, UI and job specs are in Paris time.
+- Storage is UTC; prompts, UI and job specs are in Paris time. Job-queue slots are inserted
+  as timezone-aware UTC (`aot/store.py::utc_datetime`): clickhouse-connect inserts naive
+  values as host-local time, which put approved jobs an hour early on a Paris machine.
 - In replay mode, the energy analyst is disabled so its SQL cannot read the future.
 
 ### 3.3 The agents
 
 | Agent | Implementation | Model | Called as | Does | Langfuse |
 | --- | --- | --- | --- | --- | --- |
-| Orchestrator | `run_agent()` loop, at most 12 steps | `MISTRAL_MODEL` (Mistral Large 4) | — | Reads the request, asks for missing facts, calls the helpers, chooses, replies in ≤ 8 lines | root span `gridflex-orchestrator`, generations `orchestrator-chat` |
+| Orchestrator | `run_agent()` loop, at most 12 steps | `MISTRAL_MODEL` (Mistral Large 4, reasoning effort `low`) | — | Reads the request, asks for missing facts, calls the helpers, chooses, replies in ≤ 8 lines | root span `gridflex-orchestrator`, generations `orchestrator-chat` |
 | Forecast agent | `Toolbox.forecast_prices` | Timestral-209M | `forecast_prices` | Builds the price path to the deadline (default 72 h, at most 96 h) and stores the Timestral part | span `forecast-agent`, tool `timestral-forecast` |
 | Scheduling agent | `Toolbox.compare_schedules` → `aot/planning.py::compare_plans` | exact optimizer, no LLM | `compare_schedules` | Feasible options for one job (section 3.4); can chain jobs with `after` | span `scheduling-agent` |
 | Energy analyst | `Toolbox.ask_energy_analyst` | `MISTRAL_SUB_MODEL` (small) | `ask_energy_analyst` | Up to 4 steps of read-only SQL, answer in ≤ 4 lines | span `energy-analyst`, tool `tool:query_clickhouse` |
@@ -367,7 +372,7 @@ nothing saves at least 2%. If the critic says `ask_human`, it asks the user and 
 | Tool | Arguments | Returns (main keys) |
 | --- | --- | --- |
 | `forecast_prices` | `zone` (default `FR`), `deadline` (ISO, Paris time) | `forecast_id`, `model`, `published_until_paris`, `published_hours`, `forecast_hours`, `forecast_daily_mean_p10_p50_p90` |
-| `compare_schedules` | `duration_hours` (1–72), `power_kw`, `deadline` required; `earliest_start` ("now"), `name`, `max_chunks` (1–8; 1 = no interruption), `blackouts` [{start, end}], `zone`, `after`, `idle_cost_eur_per_hour` (0 = GPUs not idle) | `options` (one row per option: `option`, `when (Paris)`, `expected €/MWh`, `p90 €/MWh`, `expected €`, `vs run now`, `expected gCO2/kWh` for France, `idle hardware €` and `net €` when an idle cost is set, `note`), `published_hours`, `forecast_hours`, `notes` |
+| `compare_schedules` | `name`, `duration_hours` (1–72), `power_kw`, `deadline` required; `earliest_start` ("now"), `max_chunks` (1–8; 1 = no interruption), `blackouts` [{start, end}], `zone`, `after`, `idle_cost_eur_per_hour` (0 = GPUs not idle) | `options` (one row per option: `option`, `when (Paris)`, `expected €/MWh`, `p90 €/MWh`, `expected €`, `vs run now`, `expected gCO2/kWh` for France, `idle hardware €` and `net €` when an idle cost is set, `note`), `published_hours`, `forecast_hours`, `notes` |
 | `ask_energy_analyst` | `question` | `answer`, `sql` (the queries it ran) |
 | `review_plan` | `option` (exact label) | the checks of section 3.5, `verdict`, `concerns`, `question` when it asks |
 | `draft_proposal` | `option`, `rationale`; `user_confirmed_risk` (bool) | `job`, `proposal_id`, `status`, `job_spec`, `critic_verdict` |
@@ -375,6 +380,11 @@ nothing saves at least 2%. If the critic says `ask_human`, it asks the user and 
 Tool errors are returned to the orchestrator as `{"error": ...}` so it can recover. The
 `Toolbox` keeps state across turns of one conversation (forecast, drafted jobs, reviews), so
 the app keeps one `Toolbox` per session.
+
+Mistral Large 4 reasons before answering, and the reasoning shares `max_tokens`. Calls to
+`mistral-large-4*` models therefore send `reasoning_effort` (`MISTRAL_REASONING_EFFORT`,
+default `low`) and at least 4,000 max tokens, and only the text chunks of a reply are shown.
+If an agent run fails (a timeout or API error), the app shows an error instead of a traceback.
 
 ### 3.4 Scheduling options (`aot/planning.py::compare_plans`)
 
@@ -440,6 +450,13 @@ Otherwise the verdict is `ok`. The drafter refuses three things:
 | `scheduled_jobs` | `proposal_id`, `job_name`, `slot`, `power_kw`, `scheduled_at` | MergeTree; the sandbox queue |
 | `forecast_accuracy` (view) | `series`, `forecast_id`, `issued_at`, `model`, `hours_scored`, `mae_eur_mwh`, `p10_p90_coverage` | joins stored price forecasts with cleared prices, in SQL |
 
+Loaded: day-ahead prices for 14 zones since January 2026 (about 114k rows) and RTE French
+grid data since 2023 (about 34k rows). The service is ClickHouse Cloud on AWS eu-central-1
+(Frankfurt), one 8 GiB replica that pauses after 15 idle minutes (about $0.36 per active
+hour). Waking it takes about 30 s, so queries time out after 60 s. The client sends no
+session id, because the Streamlit app shares one client across reruns and overlapping queries
+failed with "concurrent queries within the same session".
+
 Agent SQL goes through `run_readonly_sql`. It accepts a single SELECT/WITH/DESCRIBE/SHOW/EXPLAIN
 statement, and the server enforces `readonly=1`, a 10 s limit and 200 rows. Without
 `CLICKHOUSE_HOST`, `MemoryStore` offers the same interface in pandas, except ad-hoc SQL.
@@ -451,8 +468,9 @@ statement, and the server enforces `readonly=1`, a 10 s limit and 200 rows. With
 ```text
 aot/prices.py       Energy-Charts download (14 zones, retries on rate limits), cache, price_path
 aot/grid.py         RTE éCO2mix download and hourly frame (carbon, load)
-aot/forecasting.py  TimestralModel (FLEXWINDOW_MODEL, default Timestral-209M), ForecastResult,
-                    seasonal_naive, metrics (mae, weighted quantile loss, interval coverage)
+aot/forecasting.py  TimestralModel (FLEXWINDOW_MODEL, default Timestral-209M; CUDA when
+                    available, TIMESTRAL_DEVICE overrides), ForecastResult, seasonal_naive,
+                    metrics (mae, weighted quantile loss, interval coverage)
 aot/planning.py     Job, Blackout, Plan, best_slots, compare_plans, SIGNALS (units)
 aot/store.py        SCHEMA, publication_horizon, MemoryStore, ClickHouseStore, open_store
 aot/agent.py        prompts, TOOLS, Toolbox (the helpers), run_agent (orchestrator),
@@ -464,7 +482,8 @@ app/streamlit_app.py  Plan · Review queue · Live holdout · Backtest · Audit 
 scripts/grid.py     CLI: data, price-backtest, forecast-all, backtest, ask
 scripts/evals.py    Langfuse experiment: 9 scenarios, code-based evaluators
 scripts/doctor.py   environment and credential checks
-tests/              planner, leakage, approval gate, agents, read-only SQL, price path
+scripts/clients.py  Mistral, ClickHouse and Langfuse clients (timeouts, no ClickHouse session id)
+tests/              planner, leakage, approval gate, agents, read-only SQL, price path, UTC queue
 ideas/              research, decision log, official brief, experiments (price gate, holdout)
 ```
 
@@ -488,7 +507,7 @@ ideas/              research, decision log, official brief, experiments (price g
 6. **Frozen interfaces.** Tool names and arguments, option labels, `Toolbox` method names, store
    method signatures and table columns. Changing one means updating the tests and this README in
    the same change.
-7. **Quality gate before handing back:** `uv run pytest -q` (18 tests) and `uv run ruff check .`
+7. **Quality gate before handing back:** `uv run pytest -q` (37 tests) and `uv run ruff check .`
    both pass; `uv run ruff format .` is applied (line length 100).
 
 ---
@@ -498,7 +517,7 @@ ideas/              research, decision log, official brief, experiments (price g
 ```bash
 cp .env.example .env            # then fill in the keys below
 uv run python -m scripts.doctor --online                     # Mistral, ClickHouse, Langfuse
-uv run python -m scripts.grid data --prices --to-clickhouse  # 14 zones + RTE grid → ClickHouse
+uv run python -m scripts.grid data --download --prices --to-clickhouse  # RTE grid + 14 zones → ClickHouse
 uv run python -m scripts.grid forecast-all                   # forecast every zone, store it
 uv run python -m scripts.grid ask "<request>"                # one orchestrator turn in the terminal
 uv run streamlit run app/streamlit_app.py                    # the app
@@ -509,14 +528,26 @@ uv run python ideas/experiments/live_holdout.py score        # score the live ho
 uv run pytest -q
 ```
 
+On a fresh clone `data` needs `--download` (RTE history since 2023); later, `--refresh`
+updates only the live RTE feed. `--prices` fetches prices since January 2026; tomorrow's
+prices appear around 12:45–13:00 Paris time.
+
+**GPU.** On Linux and Windows, torch comes from the PyTorch CUDA 13.2 index (torch
+2.15.0+cu132, see `pyproject.toml`); the same build runs on machines without a GPU.
+Timestral-209M runs on CUDA when available. On an RTX 4070 Ti a 48-hour forecast takes
+37 ms against 459 ms on CPU, with the same values to within 0.002 €/MWh. Set
+`TIMESTRAL_DEVICE=cpu` to force the CPU.
+
 | Variable | Meaning |
 | --- | --- |
 | `MISTRAL_API_KEY`, `MISTRAL_MODEL` | Mistral credentials; orchestrator model, default `mistral-large-4-0` |
 | `MISTRAL_SUB_MODEL` | Model for the energy analyst and critic notes, default `mistral-small-latest`; check the IDs `doctor --online` lists |
+| `MISTRAL_REASONING_EFFORT` | Reasoning effort sent to `mistral-large-4*` models, default `low` (`high` also works; `none` is refused) |
 | `MISTRAL_PRICES` | Optional JSON, USD per million tokens by model prefix, e.g. `{"mistral-large": [2, 6]}`; the defaults are assumptions |
 | `CLICKHOUSE_HOST` (hostname only), `CLICKHOUSE_PASSWORD`, `CLICKHOUSE_PORT` (8443), `CLICKHOUSE_USER`, `CLICKHOUSE_DATABASE`, `CLICKHOUSE_SECURE` | ClickHouse Cloud; without a host the in-memory store is used |
 | `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_BASE_URL` | Langfuse project; without keys tracing is off |
-| `FLEXWINDOW_MODEL` | Timestral checkpoint used by GridFlex, default `mistralai/Timestral-209M` (cached locally); `TIMESTRAL_DEVICE` = `cuda` or `cpu` (default: auto) |
+| `FLEXWINDOW_MODEL` | Timestral checkpoint used by GridFlex, default `mistralai/Timestral-209M` (cached locally) |
+| `TIMESTRAL_DEVICE` | `cuda` or `cpu`; unset means CUDA when available, else CPU |
 
 Without keys everything still runs offline: in-memory store, no tracing, and the app falls
 back to a form that uses the same forecast, scheduler, critic and approval gate.
@@ -525,18 +556,21 @@ back to a form that uses the same forecast, scheduler, critic and approval gate.
 
 ## 7. Work plan for parallel builders
 
-Status: the core runs offline and is tested. The live services have not been connected yet.
+Status at 13:40 on 5 December: ClickHouse, Mistral and Langfuse are connected. The demo request
+runs end to end in the app, and its three proposals are approved into the sandbox queue.
+Forecasts for all 14 zones are stored, the Langfuse experiment is scored and the live holdout
+is scored (section 9).
 Each workstream owns its files; touch another workstream's files only to fix a bug, and say so.
 
-| # | Workstream | Owns | Steps | Done when |
-| --- | --- | --- | --- | --- |
-| W1 | Connect and load | `aot/store.py`, `scripts/grid.py` (data, forecast-all) | Fill `.env`; `doctor --online`; `data --prices --to-clickhouse`; `forecast-all`; fix any SQL error (this SQL has never run on a real server) | `SELECT zone, count() FROM prices_hourly FINAL GROUP BY zone` shows 14 zones of about 8,100 rows; `forecasts` holds 14 new series; `SELECT * FROM forecast_accuracy` runs |
-| W2 | Live agents | `aot/agent.py` (prompts, tools) | Confirm `MISTRAL_MODEL` and `MISTRAL_SUB_MODEL` exist; run `scripts.grid ask` with the request in section 1; tune the prompt, not the contracts | Three proposals: training, evaluation starting after training, backup. Demo slot free, critic verdicts present, reply ≤ 8 lines with tool numbers. The trace in Langfuse shows the agent spans, tokens and cost |
-| W3 | Evaluation | `scripts/evals.py` | Run it; fix evaluator bugs; add scenarios if a failure mode appears | A `gridflex-agent` experiment on dataset `gridflex-scenarios` with scores for all 9 items; mean scores copied into section 9 |
-| W4 | App | `app/streamlit_app.py` | Run the demo request in the chat; check every panel; keep the plain look | The chat request ends in approval cards showing their checks; chart, options, Langfuse link and cost per run show; Live holdout tab shows scores after the 13:00 refresh |
-| W5 | Evidence | `aot/evaluation.py`, `ideas/experiments/` | After 13:00: `data --prices`, then `live_holdout.py score`; re-run `price-backtest`; optionally another zone (`--zone DE-LU --tag de`) | Holdout scores for 8 countries recorded in section 9; section 1 numbers match the latest artifacts |
-| W6 | Demo and submission | `README.md`, video | Follow section 8; record the video by 15:30 | Repo, video and Langfuse project link submitted before **16:00** |
-| W7 | Optional: Timestral from SQL | new code behind a flag | Only if mentors provide the starter kit's SQL function: call it from the forecast agent and store results with their own `model` tag | Same tables, same tests pass |
+| # | Workstream | Status | Owns | Steps | Done when |
+| --- | --- | --- | --- | --- | --- |
+| W1 | Connect and load | **Done**: prices, grid and forecasts for all 14 zones in ClickHouse | `aot/store.py`, `scripts/grid.py` (data, forecast-all) | Fill `.env`; `doctor --online`; `data --prices --to-clickhouse`; `forecast-all`; fix any SQL error | `SELECT zone, count() FROM prices_hourly FINAL GROUP BY zone` shows 14 zones of about 8,100 rows; `forecasts` holds 14 new series; `SELECT * FROM forecast_accuracy` runs |
+| W2 | Live agents | **Done** | `aot/agent.py` (prompts, tools) | Confirm `MISTRAL_MODEL` and `MISTRAL_SUB_MODEL` exist; run `scripts.grid ask` with the request in section 1; tune the prompt, not the contracts | Three proposals: training, evaluation starting after training, backup. Demo slot free, critic verdicts present, reply ≤ 8 lines with tool numbers. The trace in Langfuse shows the agent spans, tokens and cost |
+| W3 | Evaluation | **Done** (10 scenarios, section 9) | `scripts/evals.py` | Run it; fix evaluator bugs; add scenarios if a failure mode appears | A `gridflex-agent` experiment on dataset `gridflex-scenarios` with scores for all 9 items; mean scores copied into section 9 |
+| W4 | App | **Done** | `app/streamlit_app.py` | Run the demo request in the chat; check every panel; keep the plain look | The chat request ends in approval cards showing their checks; chart, options, Langfuse link and cost per run show; Live holdout tab shows scores after the 13:00 refresh |
+| W5 | Evidence | **Done**: backtests and holdout (7 of 8 countries; IT-North not yet published) | `aot/evaluation.py`, `ideas/experiments/` | After 13:00: `data --prices`, then `live_holdout.py score`; re-run `price-backtest`; optionally another zone (`--zone DE-LU --tag de`) | Holdout scores for 8 countries recorded in section 9; section 1 numbers match the latest artifacts |
+| W6 | Demo and submission | Pending | `README.md`, video | Follow section 8; record the video by 15:30 | Repo, video and Langfuse project link submitted before **16:00** |
+| W7 | Optional: Timestral from SQL | Not started | new code behind a flag | Only if mentors provide the starter kit's SQL function: call it from the forecast agent and store results with their own `model` tag | Same tables, same tests pass |
 
 ---
 
@@ -547,10 +581,13 @@ Each workstream owns its files; touch another workstream's files only to fix a b
 2. **Live request (60 s).** Paste the request from section 1 (the GPUs run other work, so
    the jobs are only reordered). Show the agent-team line: the
    orchestrator → forecast agent → scheduling agent → risk critic → drafter, for each job.
+   It takes two turns of about 20–35 s and $0.04–0.08 of Mistral each: the critic returns
+   `ask_human`, and the operator answers "Yes, proceed."
 3. **The numbers' origin (40 s).** The forecast id stored in ClickHouse; the published hours
-   versus Timestral hours on the chart; one SQL query (`forecast_accuracy` or `prices_hourly`).
-4. **The decision with its range (40 s).** For example, "Cheapest €729, p90 €887, versus
-   €1,022 if run now", and the critic's verdict and checks.
+   versus Timestral hours on the chart; one SQL query from `docs/demo-queries.sql` (scale per table, stored forecasts,
+   `forecast_accuracy` versus actual prices, per-zone statistics; each runs in under 50 ms).
+4. **The decision with its range (40 s).** For example, from a run on 5 December: "Cheapest €728,
+   p90 €870, versus €1,017 if run now", and the critic's verdict and checks.
 5. **Approve (20 s).** The audit log goes proposed → approved → executed; the sandbox queue.
 6. **Trust (40 s).** The Langfuse trace for that run: spans, latency, cost. The evaluation
    experiment's scores.
@@ -597,10 +634,11 @@ Langfuse project link. Do not commit `.env`, `data/`, `artifacts/` or the organi
 | Price backtest, France, 16 Oct – 30 Nov, Timestral-209M | −8.5% vs published only, −28.7% vs run now, better on 61% of days | `artifacts/gridflex-backtest.json` |
 | Same backtest, Timestral-28M | −8.7% vs published only, −28.9% vs run now, better on 61% of days | `artifacts/gridflex-backtest-28m.json` |
 | Forecast beyond published prices (209M) | MAE 53.3 vs 58.2 (same-as-yesterday); p10–p90 coverage 61%. 28M: 57.5 and 60% | same |
-| Spring robustness check | Timestral plan −20.3 €/MWh vs +9.1 for published only; better on 93% of days | `artifacts/gridflex-backtest-spring.json` |
-| Carbon backtest (FlexWindow origin) | −23.8% carbon intensity vs run now, 47 days | `artifacts/flexwindow-backtest.json` |
-| Live holdout, 8 countries | *to fill after 13:00* | `artifacts/holdout/` |
-| Langfuse evaluation | *to fill* | Langfuse project |
+| Spring robustness check, Timestral-28M | Timestral plan −20.3 €/MWh vs +9.1 for published only; better on 93% of days | `artifacts/gridflex-backtest-spring.json` |
+| Carbon backtest (FlexWindow origin), Timestral-28M | −23.8% carbon intensity vs run now, 47 days | `artifacts/flexwindow-backtest.json` |
+| Forecasts stored for all 14 zones | `forecast-all` at 13:13: 14 forecasts (one per zone, 21 quantiles, up to 72 h) in 8.2 s on the GPU with Timestral-209M. `forecast_accuracy` already scores 33 stored forecasts in 10 zones against prices published afterwards | `forecasts` table, `docs/demo-queries.sql` |
+| Live holdout, 8 countries (Timestral-28M, issued 11:01 before the auction) | 7 countries scored on 6 Dec (24 h each; IT-North not yet published): Timestral MAE 11.4 €/MWh vs 14.3 for same-as-yesterday; better in 6 of 7. **France is the miss**: 25.4 vs 19.4. p10–p90 coverage 96% (nominal 80%: the range was too wide that day). One day only | `artifacts/holdout/`, `live_holdout.py score` |
+| Langfuse evaluation | Experiment `gridflex-agent`, run `gridflex-20261205-1326`, 10 scenarios: correct behaviour 0.9, all checks passed 0.9, numbers grounded in tool results 1.0, every constraint check (deadline, blocked periods, job order, runs, zone, idle cost, carbon, stated assumption, critic respected, no execution claim) 1.0; $0.037 and 16.7 s per run. **The failure:** in the three-job scenario the fine-tune is drafted twice after "Yes, proceed." (the follow-up turn does not see what was drafted) | Langfuse dataset `gridflex-scenarios`, `scripts/evals.py` |
 
 ---
 
@@ -626,6 +664,14 @@ CLI and tests; the research in `ideas/`, including the price check.
 - ClickHouse: `prices_hourly`, a `series` column on forecasts, the `forecast_accuracy` view,
   and `forecast-all`
 - the Langfuse evaluation experiment, and the rebuilt app
+- Timestral-209M as the default forecaster (it was 28M), on the GPU through a CUDA build of
+  torch
+- fixes found once the live services were connected: Mistral Large 4's reasoning budget and
+  text-only replies; a required job `name`, so `after` points at the right job; job-queue
+  slots written in UTC (approved jobs had landed an hour early); no ClickHouse session id
+  for the app's shared client; longer timeouts (ClickHouse 60 s, Mistral 90 s); an error
+  message instead of a traceback when an agent run fails
+- the "Balanced" option renamed "Cheapest with buffer", which says what it does
 
 ---
 
